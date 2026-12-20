@@ -26,6 +26,7 @@ jobs:
       - run: npm ci
       - run: npm run verify:all
       - run: npm run ui:verify
+      - run: python3 .agents/skills/beautify-github-readme/scripts/audit_readme.py README.md
       - run: npm run doctor
 
   rust-multi-os:

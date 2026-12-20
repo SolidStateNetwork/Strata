@@ -24,6 +24,7 @@ This document governs the full development lifecycle of **Strata** from its arch
   - [x] Interactive, fast folder tree with selective sync checkboxes, offline pin toggles, and status badges.
 - [x] **M1.3:** Build right Inspector Drawer (mirror direction `Local ↔ Cloud`, `Local → Cloud`, `Cloud → Local`, VFS cache quota slider, zero-knowledge encryption toggle) and expandable **Live Transfer & Activity Hub** with real-time bandwidth sparkline.
 - [x] **M1.4:** Phase C "Tactile Precision Utility" UI rewrite: migrate to Tailwind CSS v4 + `@tailwindcss/vite`, self-hosted `@fontsource-variable/inter` and `jetbrains-mono`, `coss ui` (`@base-ui/react`), `@headless-tree/react`, `react-resizable-panels` v4, Dual-Theme Obsidian Dark / Paper Light tokens (`verify:tokens`), `4` `UX.md` routes (`files`, `activity`, `onboarding`, `settings`), CSP-safe theme bootstrap, and headless Chrome WCAG 2.1 AA audit (`npm run ui:verify`).
+- [x] **M1.5:** Phase D brand assets, README overhaul & bundle polish: `React.lazy()` route code-splitting (`< 500 kB` main JS chunk, `0` warnings), sliced `useStrataStore.ts` + `remoteMutations.ts`, deterministic zero-credit `strata-icon.svg` + `strata-tray-monochrome.svg`, compiled multi-OS Tauri desktop icons (`.png`, `.icns`, `.ico`), approval-ready 5-slot `assets/HIGGSFIELD_SHOTLIST.md` (`totalCreditsSpent: 0`), real dual-theme cockpit PNGs, 3 deterministic README SVGs, flagship `README.md` with `audit_readme.py` CI gate.
 
 ---
 

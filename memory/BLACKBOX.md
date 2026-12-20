@@ -34,6 +34,20 @@
 
 ## 📜 Chronological Engineering Log (Newest First)
 
+### [BB-010] 2026-12-20 21:21 (UTC) — [BRAND-ASSETS / UI-SHELL / ARCH-LEXICON] Phase D: Multi-OS Vector Icon Bundle, 0-Credit Higgsfield Shotlist, Flagship SVG README & Route Code-Splitting
+- **Actor:** Antigravity AI (Brand, Assets & Docs Engineer)
+- **Type:** `UI` | `ARCHITECTURE` | `RELEASE`
+- **Affected Modules:** `BRAND-ASSETS`, `UI-SHELL`, `ARCH-LEXICON`
+- **Goal / Context:** Deliver zero-credit deterministic brand icons across desktop targets, publish an approval-ready Higgsfield/Nano Banana 3 production shotlist (`totalCreditsSpent: 0`), replace the emoji-heavy README with a factual flagship homepage backed by real dual-theme cockpit renders and pure SVGs, split secondary routes below Vite's `500 kB` chunk threshold, and slice `useStrataStore.ts`.
+- **Steps Performed:**
+  1. Added `React.lazy()` + `Suspense` (`DataStateBoundary` loading skeleton) for `ActivityRoute`, `OnboardingRoute`, and `SettingsRoute` in `src/App.tsx`, keeping `ExplorerFilesRoute` eager (`dist/assets/index-*.js` reduced to `488.29 kB`, `0` Vite warnings).
+  2. Extracted pure domain mutators, `StrataState` interface, remote builder, URL/filter helpers, and IEC formatters into `src/stores/remoteMutations.ts` (`287` lines), trimming `src/stores/useStrataStore.ts` from `489` to `302` lines while preserving all re-exported helpers.
+  3. Created deterministic `assets/brand/strata-icon.svg` (`1024x1024`) and `assets/brand/strata-tray-monochrome.svg` (`24x24`), generated multi-OS desktop icons via `npx tauri icon`, removed mobile-only `ios`/`android` outputs, and updated `src-tauri/tauri.conf.json` `bundle.icon`.
+  4. Authored `assets/HIGGSFIELD_SHOTLIST.md` (5-slot Nano Banana 3 concept shotlist, `52` est. credits, pending explicit sign-off) and logged the 5 deterministic zero-credit SVGs in `assets/manifest.json` (`totalCreditsSpent: 0`).
+  5. Captured fresh `1320x840` Obsidian Dark and Neutral Paper Light cockpit renders (`assets/readme/cockpit-dark.png`, `assets/readme/cockpit-light.png`), authored 3 pure SVGs (`hero.svg`, `storage-modes.svg`, `architecture.svg`), visually verified rendered outputs, and rewrote `README.md` with zero em-dashes and zero emoji headings.
+  6. Registered all 8 new asset files in `.agents/scripts/verify-lexicon-completeness.mjs`, added `audit_readme.py` to `.github/workflows/ci.yml`, and synced `PROJECT_STATE.md` and `MILESTONES.md` (`M1.5`).
+- **Verification:** Verified locally with `npm run verify:all`, `npm run ui:verify` (`12/12` renders), `audit_readme.py README.md`, zero em-dash check, `npm run doctor`, `cargo fmt --all -- --check`, `cargo clippy --all-targets -- -D warnings`, and `cargo test`.
+
 ### [BB-009] 2026-12-20 21:05 (UTC) — [UI-SHELL / UI-EXPLORER] Phase C: Tailwind CSS v4, coss ui, Headless Tree, Resizable Split-Panes & Dual-Theme Tokens
 - **Actor:** Antigravity AI (UI & Design Systems Engineer)
 - **Type:** `UI` | `ARCHITECTURE`

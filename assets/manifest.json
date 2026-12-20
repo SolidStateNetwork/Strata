@@ -2,5 +2,56 @@
   "project": "SolidStateNetwork/Strata",
   "provider": "higgsfield",
   "totalCreditsSpent": 0,
-  "assets": []
+  "assets": [
+    {
+      "slot": "app-icon-vector-master",
+      "model": "deterministic-svg",
+      "prompt": "Rounded dark obsidian squircle with three stacked isometric strata plates (graphite cloud, luminous amber hybrid seam, obsidian vault with copper tick).",
+      "references": [],
+      "format": "svg",
+      "resolution": "1024x1024",
+      "credits": 0,
+      "targetFile": "assets/brand/strata-icon.svg"
+    },
+    {
+      "slot": "tray-glyph-monochrome",
+      "model": "deterministic-svg",
+      "prompt": "Monochrome three-layer stacked strata template glyph for Linux StatusNotifierItem and Windows Notification Area.",
+      "references": [],
+      "format": "svg",
+      "resolution": "24x24",
+      "credits": 0,
+      "targetFile": "assets/brand/strata-tray-monochrome.svg"
+    },
+    {
+      "slot": "readme-hero-banner",
+      "model": "deterministic-svg",
+      "prompt": "Strata hero banner with brand mark, wordmark, capability chips, and schematic three-layer storage architecture card.",
+      "references": [],
+      "format": "svg",
+      "resolution": "1200x400",
+      "credits": 0,
+      "targetFile": "assets/readme/hero.svg"
+    },
+    {
+      "slot": "readme-storage-modes-diagram",
+      "model": "deterministic-svg",
+      "prompt": "Three equal precision hairline cards comparing Stream Mount, Hybrid Smart Pinning, and Full Offline Mirror.",
+      "references": [],
+      "format": "svg",
+      "resolution": "1200x320",
+      "credits": 0,
+      "targetFile": "assets/readme/storage-modes.svg"
+    },
+    {
+      "slot": "readme-architecture-diagram",
+      "model": "deterministic-svg",
+      "prompt": "Four-tier technical diagram spanning Desktop Cockpit, Strata Core Daemon, rclone rcd Engine, and 70+ Cloud Providers.",
+      "references": [],
+      "format": "svg",
+      "resolution": "1200x460",
+      "credits": 0,
+      "targetFile": "assets/readme/architecture.svg"
+    }
+  ]
 }

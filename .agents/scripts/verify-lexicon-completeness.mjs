@@ -50,6 +50,14 @@ const REQUIRED_FILES = [
   "src/styles/tokens.css",
   ".agents/scripts/verify-theme-tokens.mjs",
   "scripts/ui-verify.mjs",
+  "assets/HIGGSFIELD_SHOTLIST.md",
+  "assets/brand/strata-icon.svg",
+  "assets/brand/strata-tray-monochrome.svg",
+  "assets/readme/hero.svg",
+  "assets/readme/storage-modes.svg",
+  "assets/readme/architecture.svg",
+  "assets/readme/cockpit-dark.png",
+  "assets/readme/cockpit-light.png",
 ];
 
 const FORBIDDEN_PATHS = [
