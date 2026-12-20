@@ -3,7 +3,6 @@
 //! Architecture reference: `architecture/02-rclone-engine-and-vfs-architecture.md`.
 
 use serde::{Deserialize, Serialize};
-use std::process::Command;
 
 /// Supported VFS Cache Modes in `rclone mount`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -26,6 +25,8 @@ pub struct MountDriverStatus {
 pub fn detect_mount_driver() -> MountDriverStatus {
     #[cfg(target_os = "linux")]
     {
+        use std::process::Command;
+
         let fuse3_ready = Command::new("fusermount3")
             .arg("--version")
             .output()

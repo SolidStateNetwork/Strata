@@ -1,0 +1,15 @@
+---
+description: Core governance pointer for SolidStateNetwork/Strata
+alwaysApply: true
+---
+
+# Cursor Governance Pointer - Strata
+
+Read and obey `AGENTS.md` as the single source of truth before taking any action.
+
+1. Operate strictly inside `CWD`; never touch sibling repositories (`../`).
+2. Chat in German; write 100% of repository files, comments, commits, and PRs in English with `LF` line endings (`.ps1`/`.bat`/`.cmd`/`.wxs` use `CRLF`).
+3. Never commit secrets, `rclone.conf`, `.env*`, private keys, personal emails, or workstation paths.
+4. Read `.agents/rules/rust-tauri-multi-os.md` for `src-tauri/**` and `.agents/rules/desktop-ui-craft.md` for `src/**`.
+5. Use a `<type>/<slug>` feature branch + PR; never push directly to `main`, never use `--no-verify`, and never force-push.
+6. Pass `npm run verify:all`, `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, and `cargo test` before merging.

@@ -34,6 +34,21 @@
 
 ## 📜 Chronological Engineering Log (Newest First)
 
+### [BB-007] 2026-12-20 20:15 (UTC) — [ARCH-LEXICON / CORE-RCD] Phase A: Multi-OS AI Governance, Clean-Room Node.js Gates & Linux/Windows Rust CI Matrix
+- **Actor:** Antigravity AI (DevOps Engineer)
+- **Type:** `ARCHITECTURE` | `SECURITY` | `ENGINE`
+- **Affected Modules:** `ARCH-LEXICON`, `CORE-RCD`, `MODE-STREAM`
+- **Goal / Context:** Replace legacy Python governance scripts containing leaked personal email and private vault path references with cross-platform Node.js 22 `.mjs` verifiers, harden Tauri v2 CSP and capability scoping, fix cross-OS Rust compilation warnings, and introduce a Linux + Windows GitHub Actions CI matrix.
+- **Steps Performed:**
+  1. Deleted legacy Python scripts (`playbooks/scripts/init-repo.py` and `playbooks/scripts/verify-lexicon-completeness.py`) via `git rm`.
+  2. Added multi-OS hygiene files (`.gitattributes`, `.editorconfig`) and updated `.gitignore` (keeping `.vscode/mcp.json`, excluding local agent mirrors, asset caches, and test reports).
+  3. Built cross-platform `.agents/` infrastructure: `environment.json`, `hooks.json`, `mcp/npx-stdio.mjs`, `.mcp.json`, `.vscode/mcp.json`, `skills-lock.json`, `.agents/skills/.gitkeep`, `scripts/verify-skills-lock.mjs`, `scripts/verify-lexicon-completeness.mjs`, `scripts/pre-commit.mjs`, `.githooks/pre-commit`, and `scripts/init-project.mjs`.
+  4. Modernized `AGENTS.md` with scoped rules (`.agents/rules/rust-tauri-multi-os.md`, `.agents/rules/desktop-ui-craft.md`), thin pointers (`GEMINI.md`, `CLAUDE.md`, `.github/copilot-instructions.md`, `.cursor/rules/core-governance.mdc`), `.github/PULL_REQUEST_TEMPLATE.md`, and updated `CONTRIBUTING.md`, `playbooks/01`–`02`, and `architecture/04-security-and-zero-knowledge.md`.
+  5. Hardened `src-tauri/tauri.conf.json` (non-empty strict CSP), scoped `src-tauri/capabilities/default.json` to `["linux", "windows"]`, moved `std::process::Command` inside `#[cfg(target_os = "linux")]` in `src-tauri/src/mount/mod.rs`, added `background_command()` with Windows `CREATE_NO_WINDOW` and unit tests in `src-tauri/src/engine/mod.rs`, and formatted Rust sources with `cargo fmt`.
+  6. Updated `package.json` verification scripts (`verify:lexicon`, `verify:skills`, `verify:all`, `doctor`) and upgraded `.github/workflows/ci.yml` to run `governance-and-frontend` plus `rust-multi-os` (`ubuntu-24.04` and `windows-latest`).
+  7. Resolved findings flagged by the new clean-room verifier: split seed data out of `src/stores/useStrataStore.ts` (507 -> 303 lines) into `src/stores/seedData.ts` (214 lines) and replaced the sample `proton.me` email address with `vault@example.org`.
+- **Verification:** Verified locally with `node scripts/init-project.mjs`, `npm run verify:all`, `npm run doctor`, `cargo fmt --all -- --check`, `cargo clippy --all-targets -- -D warnings`, and `cargo test` inside `src-tauri/` (all exit `0`, 5/5 Rust tests passing). Note: older commits in Git history remain untouched by this clean-room PR; consider a coordinated history scrub if required.
+
 ### [BB-006] 2026-11-03 22:38 (CET) — [ARCH-LEXICON] Standardized AI Enforcement Directives & Mandatory Same-Turn Post-Change Protocol
 - **Actor:** Antigravity AI (Gemini 4 Argon)
 - **Type:** `ARCHITECTURE` | `SECURITY`

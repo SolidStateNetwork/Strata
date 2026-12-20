@@ -62,9 +62,24 @@ pub fn describe_rc_transport() -> &'static str {
     }
 }
 
+fn background_command(program: &str) -> Command {
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        let mut cmd = Command::new(program);
+        cmd.creation_flags(CREATE_NO_WINDOW);
+        cmd
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        Command::new(program)
+    }
+}
+
 /// Probes whether `rclone` is installed on the host system and reads its version line.
 pub fn probe_rclone_binary() -> RcloneEngineInfo {
-    let output = Command::new("rclone").arg("--version").output();
+    let output = background_command("rclone").arg("--version").output();
     let (available, version) = match output {
         Ok(out) if out.status.success() => {
             let text = String::from_utf8_lossy(&out.stdout);
@@ -84,5 +99,30 @@ pub fn probe_rclone_binary() -> RcloneEngineInfo {
         rclone_version: version,
         rc_endpoint_type: describe_rc_transport().to_string(),
         socket_or_loopback_path: resolve_rc_endpoint_path(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_resolve_rc_endpoint_path_non_empty() {
+        let endpoint = resolve_rc_endpoint_path();
+        assert!(!endpoint.as_os_str().is_empty());
+        #[cfg(target_os = "linux")]
+        assert_eq!(endpoint.extension().and_then(|s| s.to_str()), Some("sock"));
+        #[cfg(target_os = "windows")]
+        assert_eq!(endpoint, PathBuf::from("127.0.0.1:5572"));
+    }
+
+    #[test]
+    fn test_describe_rc_transport_matches_platform() {
+        let desc = describe_rc_transport();
+        assert!(!desc.is_empty());
+        #[cfg(target_os = "linux")]
+        assert!(desc.contains("Unix Domain Socket"));
+        #[cfg(target_os = "windows")]
+        assert!(desc.contains("Authenticated Loopback"));
     }
 }

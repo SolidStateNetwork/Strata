@@ -53,4 +53,3 @@ mod tests {
         assert_eq!(policy.archive_folder_name, ".strata-archive");
     }
 }
-

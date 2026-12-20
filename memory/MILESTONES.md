@@ -10,6 +10,7 @@ This document governs the full development lifecycle of **Strata** from its arch
 - [x] **M0.2:** Author mandatory architectural specifications (`00-product-vision.md` through `04-security-and-zero-knowledge.md`) and engineering playbooks.
 - [x] **M0.3:** Establish standalone AI governance (`AGENTS.md`, `CLAUDE.md`, `GEMINI.md`), automated lexicon verification (`playbooks/scripts/verify-lexicon-completeness.py`), and pre-commit secret guardrails (`.githooks/pre-commit`).
 - [x] **M0.4:** Clean-slate commit, 100% English repository standardization, and GitHub Actions CI pipeline verification on `SolidStateNetwork/Strata`.
+- [x] **M0.5:** Multi-OS AI governance v2, clean-room Node.js verification gates (`.agents/scripts/*.mjs`, `scripts/init-project.mjs`), scoped rules (`rust-tauri-multi-os.md`, `desktop-ui-craft.md`), Tauri v2 CSP hardening, and Linux/Windows Rust CI matrix.
 
 ---
 

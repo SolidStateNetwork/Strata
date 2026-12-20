@@ -1,0 +1,11 @@
+{
+  "version": 1,
+  "description": "Cross-platform governance hooks for Strata (Linux & Windows)",
+  "hooks": {
+    "preCommit": "node .agents/scripts/pre-commit.mjs",
+    "verifyLexicon": "npm run verify:lexicon",
+    "verifySkills": "npm run verify:skills",
+    "verifyAll": "npm run verify:all",
+    "doctor": "npm run doctor"
+  }
+}
