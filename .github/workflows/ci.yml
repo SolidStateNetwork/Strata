@@ -25,6 +25,7 @@ jobs:
           cache: "npm"
       - run: npm ci
       - run: npm run verify:all
+      - run: npm run ui:verify
       - run: npm run doctor
 
   rust-multi-os:

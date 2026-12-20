@@ -34,6 +34,21 @@
 
 ## 📜 Chronological Engineering Log (Newest First)
 
+### [BB-009] 2026-12-20 21:05 (UTC) — [UI-SHELL / UI-EXPLORER] Phase C: Tailwind CSS v4, coss ui, Headless Tree, Resizable Split-Panes & Dual-Theme Tokens
+- **Actor:** Antigravity AI (UI & Design Systems Engineer)
+- **Type:** `UI` | `ARCHITECTURE`
+- **Affected Modules:** `UI-SHELL`, `UI-EXPLORER`, `ARCH-LEXICON`
+- **Goal / Context:** Migrate Strata's Phase 1 prototype to the authoritative `DESIGN.md` v2 ("Tactile Precision Utility") and `UX.md` v1 specification with Tailwind CSS v4, self-hosted variable fonts, Base UI primitives, virtualized tree architecture, resizable split-panes, Dual-Theme polarity, and automated token + headless Chrome WCAG 2.1 AA gates.
+- **Steps Performed:**
+  1. Removed legacy `tailwind.config.js`, `postcss.config.js`, `autoprefixer`, `postcss`, and obsolete `src/components/onboarding/OnboardingModal.tsx`. Installed `tailwindcss` v4, `@tailwindcss/vite`, `@base-ui/react`, `@headless-tree/core`, `@headless-tree/react`, `react-resizable-panels` v4, `@fontsource-variable/inter`, and `@fontsource-variable/jetbrains-mono`; registered `@tailwindcss/vite` in `vite.config.ts`.
+  2. Created `src/styles/tokens.css` (full `DESIGN.md` Section 17 token dictionary + `@theme inline` + self-hosted font imports + reduced-motion blocks), updated `src/styles/globals.css` (token-only base, focus rings, scrollbars, resize-handle hitboxes), removed inline scripts in `index.html`, and added CSP-safe `src/lib/theme.ts` invoked synchronously in `src/main.tsx`.
+  3. Added Stage 3 theme token verifier `.agents/scripts/verify-theme-tokens.mjs` banning raw `#hex`, color functions, default Tailwind palettes, and `Sparkles` outside `src/styles/tokens.css`.
+  4. Implemented `coss ui` primitives under `src/components/ui/` (`StrataMark`, `Button`, `Badge`, `SegmentedSwitch`, `CheckboxControl`, `SwitchControl`, `DialogShell`, `ToastRegion`) and `UX.md` layout primitives under `src/components/ux/` (`AppShell` with `react-resizable-panels` v4 & `< 1180px` / `< 1024px` overlay sheets, `PageHeader`, `PageSection`, `DataStateBoundary`).
+  5. Built URL-synced client routing (`src/lib/routing.ts`, expanded `src/stores/useStrataStore.ts` with IEC `formatBytes`, `useGlobalShortcuts.ts`) and implemented the 4 canonical routes under `src/routes/` (`remotes/[remoteId]/files.tsx`, `activity.tsx`, `onboarding.tsx` with ephemeral wiped `crypt` passphrases, `settings.tsx` with `isDirty` bar & Tier-2 purge confirmation).
+  6. Refactored `ModeSwitcher`, `FolderTree` (`@headless-tree/react`, tri-state checkboxes, `Space` sync & `P` pin with Tier-1 undo), `Sidebar`, `Header`, `InspectorDrawer`, `TransferHub`, `CommandPalette`, and `ConflictModal`.
+  7. Added headless Chrome visual/WCAG verifier `scripts/ui-verify.mjs` (`6` route+theme targets x `2` desktop viewports = `12` renders), wired `verify:tokens` and `ui:verify` into `package.json`, `.agents/hooks.json`, `verify-lexicon-completeness.mjs`, `AGENTS.md`, `.github/workflows/ci.yml`, and synced `PROJECT_STATE.md` and `MILESTONES.md` (`M1.4`).
+- **Verification:** Verified locally with `npm run verify:all`, `npm run ui:verify`, `npm run doctor`, `cargo fmt --all -- --check`, `cargo clippy --all-targets -- -D warnings`, and `cargo test`.
+
 ### [BB-008] 2026-12-20 20:45 (UTC) — [ARCH-LEXICON] Phase B: 25 Merkle-Pinned Skills, DESIGN.md v2, UX.md v1 & Node 24 CI Upgrades
 - **Actor:** Antigravity AI (Architecture & Skills Engineer)
 - **Type:** `ARCHITECTURE` | `UI` | `SECURITY`

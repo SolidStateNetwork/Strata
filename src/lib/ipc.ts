@@ -68,9 +68,18 @@ export interface TransferItem {
   fileName: string;
   direction: "upload" | "download";
   progressPercent: number;
-  speedBytesPerSec: number;
-  sizeBytes: number;
-  status: "active" | "completed" | "queued";
+  speedBytesPerSec: number | null;
+  etaSeconds: number | null;
+  sizeBytes: number | null;
+  status: "active" | "completed" | "queued" | "paused" | "failed";
+}
+
+export interface ActivityLogEntry {
+  id: string;
+  timestampIso: string;
+  level: "info" | "warn" | "error";
+  remoteId: string;
+  message: string;
 }
 
 export interface ConflictItem {
@@ -79,8 +88,10 @@ export interface ConflictItem {
   relativePath: string;
   localModifiedIso: string;
   localSizeBytes: number;
+  localHashPrefix: string;
   remoteModifiedIso: string;
   remoteSizeBytes: number;
+  remoteHashPrefix: string;
 }
 
 export interface SystemCapabilities {
@@ -92,6 +103,8 @@ export interface SystemCapabilities {
   keyringBackend: string;
   rcEndpointType: string;
 }
+
+export type AppRoute = "files" | "activity" | "onboarding" | "settings";
 
 /**
  * Checks whether the frontend is executing inside a Tauri v2 WebView.
@@ -114,20 +127,21 @@ export async function fetchSystemCapabilities(): Promise<SystemCapabilities> {
       // Fallback below if command fails during early prototype load
     }
   }
+  const isWin =
+    typeof navigator !== "undefined" &&
+    navigator.platform.toLowerCase().includes("win");
   return {
-    platform: navigator.platform.toLowerCase().includes("win")
-      ? "windows"
-      : "linux",
+    platform: isWin ? "windows" : "linux",
     rcloneAvailable: true,
     rcloneVersion: "rclone v1.68.2 (rcd JSON-RPC ready)",
-    mountDriverName: navigator.platform.toLowerCase().includes("win")
+    mountDriverName: isWin
       ? "WinFsp (Drive Letter Mount)"
       : "FUSE3 (fusermount3)",
     mountDriverReady: true,
-    keyringBackend: navigator.platform.toLowerCase().includes("win")
+    keyringBackend: isWin
       ? "Windows Credential Manager (DPAPI)"
       : "Freedesktop SecretService (OS Keyring)",
-    rcEndpointType: navigator.platform.toLowerCase().includes("win")
+    rcEndpointType: isWin
       ? "Authenticated Loopback (127.0.0.1)"
       : "Unix Domain Socket ($XDG_RUNTIME_DIR/strata/rc.sock)",
   };

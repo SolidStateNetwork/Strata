@@ -1,28 +1,103 @@
-@tailwind base;
-@tailwind components;
-@tailwind utilities;
+@import "./tokens.css";
 
 @layer base {
-  :root {
-    color-scheme: dark;
+  html,
+  body,
+  #root {
+    height: 100%;
+    width: 100%;
+    overflow: hidden;
+    background-color: var(--strata-bg-canvas);
+    color: var(--strata-text-default);
+    font-family: var(--strata-font-sans);
   }
 
   * {
-    scrollbar-width: thin;
-    scrollbar-color: #232738 transparent;
+    box-sizing: border-box;
+    border-color: var(--strata-border-hairline);
   }
 
-  *::-webkit-scrollbar {
+  ::selection {
+    background-color: var(--strata-accent-subtle);
+    color: var(--strata-text-strong);
+  }
+
+  :focus-visible {
+    outline: 2px solid var(--strata-focus-ring);
+    outline-offset: 2px;
+  }
+
+  :focus:not(:focus-visible) {
+    outline: none;
+  }
+
+  /* Thin custom scrollbars scoped strictly to tokens */
+  ::-webkit-scrollbar {
     width: 6px;
     height: 6px;
   }
 
-  *::-webkit-scrollbar-track {
+  ::-webkit-scrollbar-track {
     background: transparent;
   }
 
-  *::-webkit-scrollbar-thumb {
-    background-color: #232738;
-    border-radius: 9999px;
+  ::-webkit-scrollbar-thumb {
+    background: var(--strata-border-hairline);
+    border-radius: var(--strata-radius-full);
+  }
+
+  ::-webkit-scrollbar-thumb:hover {
+    background: var(--strata-border-strong);
+  }
+
+  * {
+    scrollbar-width: thin;
+    scrollbar-color: var(--strata-border-hairline) transparent;
+  }
+}
+
+/* Split-pane resize handle hitbox */
+.strata-resize-handle {
+  position: relative;
+  background-color: var(--strata-border-hairline);
+  transition: background-color var(--strata-dur-instant) var(--strata-ease-out);
+  flex-shrink: 0;
+}
+
+.strata-resize-handle[data-orientation="horizontal"] {
+  width: 1px;
+  cursor: col-resize;
+}
+
+.strata-resize-handle[data-orientation="horizontal"]::after {
+  content: "";
+  position: absolute;
+  inset: 0 -2px;
+  z-index: var(--strata-z-sticky);
+}
+
+.strata-resize-handle[data-orientation="vertical"] {
+  height: 1px;
+  cursor: row-resize;
+}
+
+.strata-resize-handle[data-orientation="vertical"]::after {
+  content: "";
+  position: absolute;
+  inset: -2px 0;
+  z-index: var(--strata-z-sticky);
+}
+
+.strata-resize-handle:hover,
+.strata-resize-handle[data-separator="hover"],
+.strata-resize-handle[data-separator="active"],
+.strata-resize-handle:focus-visible {
+  background-color: var(--strata-accent-indicator);
+}
+
+@media (pointer: coarse) {
+  .strata-hit-target {
+    min-height: 44px;
+    min-width: 44px;
   }
 }

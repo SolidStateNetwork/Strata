@@ -47,6 +47,9 @@ const REQUIRED_FILES = [
   "src-tauri/Cargo.toml",
   "src-tauri/tauri.conf.json",
   "src-tauri/capabilities/default.json",
+  "src/styles/tokens.css",
+  ".agents/scripts/verify-theme-tokens.mjs",
+  "scripts/ui-verify.mjs",
 ];
 
 const FORBIDDEN_PATHS = [
@@ -58,6 +61,8 @@ const FORBIDDEN_PATHS = [
   ".windsurfrules",
   "playbooks/scripts/init-repo.py",
   "playbooks/scripts/verify-lexicon-completeness.py",
+  "tailwind.config.js",
+  "postcss.config.js",
 ];
 
 const SKIP_DIRS = new Set([

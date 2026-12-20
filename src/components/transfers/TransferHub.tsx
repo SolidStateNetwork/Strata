@@ -1,116 +1,165 @@
-import React from "react";
 import {
-  Activity,
+  AlertTriangle,
   ArrowDown,
   ArrowUp,
-  CheckCircle2,
   ChevronDown,
   ChevronUp,
+  ExternalLink,
+  Pause,
+  Play,
 } from "lucide-react";
-import { formatBytes, useStrataStore } from "../../stores/useStrataStore";
+import { formatBytes, formatEta, useStrataStore } from "../../stores/useStrataStore";
+import { Badge } from "../ui/Badge";
+import { Button } from "../ui/Button";
 
-export const TransferHub: React.FC = () => {
-  const {
-    transfers,
-    bandwidthHistory,
-    transferHubExpanded,
-    setTransferHubExpanded,
-  } = useStrataStore();
+export function TransferHub() {
+  const transfers = useStrataStore((s) => s.transfers);
+  const conflicts = useStrataStore((s) => s.conflicts);
+  const expanded = useStrataStore((s) => s.transferHubExpanded);
+  const transfersPaused = useStrataStore((s) => s.transfersPaused);
+  const setExpanded = useStrataStore((s) => s.setTransferHubExpanded);
+  const toggleAllTransfersPaused = useStrataStore((s) => s.toggleAllTransfersPaused);
+  const navigate = useStrataStore((s) => s.navigate);
+  const setConflictModalOpen = useStrataStore((s) => s.setConflictModalOpen);
 
   const activeTransfers = transfers.filter((t) => t.status === "active");
   const totalSpeed = activeTransfers.reduce(
-    (sum, t) => sum + t.speedBytesPerSec,
+    (sum, t) => sum + (t.speedBytesPerSec ?? 0),
     0,
   );
+  const avgProgress =
+    activeTransfers.length > 0
+      ? activeTransfers.reduce((sum, t) => sum + t.progressPercent, 0) /
+        activeTransfers.length /
+        100
+      : 0;
 
   return (
-    <div className="border-t border-strata-border bg-strata-surface shrink-0">
-      {/* Summary Bar */}
-      <button
-        onClick={() => setTransferHubExpanded(!transferHubExpanded)}
-        className="w-full h-11 px-5 flex items-center justify-between hover:bg-strata-card/50 transition-colors"
-      >
-        <div className="flex items-center gap-3">
-          <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-200">
-            <Activity className="w-3.5 h-3.5 text-indigo-400" />
-            Live Transfer & Activity Hub
-          </span>
-          <span className="text-[11px] font-mono px-2 py-0.5 rounded-full bg-indigo-500/15 text-indigo-300">
-            {activeTransfers.length} active
-          </span>
-          <span className="text-xs font-mono text-emerald-400">
-            {formatBytes(totalSpeed)}/s
-          </span>
-        </div>
-
-        {/* Mini Sparkline Bars */}
-        <div className="flex items-center gap-4">
-          <div className="flex items-end gap-1 h-5">
-            {bandwidthHistory.map((val, idx) => (
-              <div
-                key={idx}
-                className="w-1.5 rounded-t bg-indigo-500/70"
-                style={{ height: `${Math.max(20, Math.min(100, val))}%` }}
-              />
-            ))}
-          </div>
-          {transferHubExpanded ? (
-            <ChevronDown className="w-4 h-4 text-slate-400" />
+    <div
+      className={`flex w-full flex-col border-t border-hairline bg-surface text-ink-default transition-[height] duration-[var(--strata-dur-base)] ease-[var(--strata-ease-out)] ${
+        expanded ? "h-[220px]" : "h-9"
+      }`}
+    >
+      {/* Collapsed 36px status strip */}
+      <div className="flex h-9 shrink-0 items-center justify-between gap-3 px-3.5 select-none">
+        <button
+          type="button"
+          onClick={() => setExpanded(!expanded)}
+          aria-expanded={expanded}
+          className="flex min-w-0 flex-1 items-center gap-2.5 text-left cursor-pointer"
+        >
+          {expanded ? (
+            <ChevronDown className="h-3.5 w-3.5 shrink-0 text-ink-muted" strokeWidth={1.5} aria-hidden="true" />
           ) : (
-            <ChevronUp className="w-4 h-4 text-slate-400" />
+            <ChevronUp className="h-3.5 w-3.5 shrink-0 text-ink-muted" strokeWidth={1.5} aria-hidden="true" />
+          )}
+          <span className="truncate text-[12px] font-medium text-ink-strong">
+            {transfersPaused
+              ? "Transfers paused"
+              : activeTransfers.length > 0
+                ? `${activeTransfers.length} active transfer${activeTransfers.length === 1 ? "" : "s"}`
+                : "All synced - Idle"}
+          </span>
+
+          <div className="hidden h-[5px] w-28 overflow-hidden rounded-full border border-hairline bg-recessed sm:block">
+            <div
+              className="h-full origin-left rounded-full bg-accent transition-transform duration-[var(--strata-dur-slow)] ease-[var(--strata-ease-out)]"
+              style={{ transform: `scaleX(${activeTransfers.length > 0 ? avgProgress : 0})` }}
+            />
+          </div>
+
+          <span className="hidden font-mono text-[11px] tabular-nums text-ink-muted sm:inline">
+            {totalSpeed > 0 ? `${formatBytes(totalSpeed)}/s` : "-"}
+          </span>
+        </button>
+
+        <div className="flex shrink-0 items-center gap-1.5">
+          {conflicts.length > 0 ? (
+            <button
+              type="button"
+              onClick={() => setConflictModalOpen(true, conflicts[0].id)}
+              className="cursor-pointer"
+            >
+              <Badge tone="danger">
+                <AlertTriangle className="h-3 w-3" strokeWidth={1.5} aria-hidden="true" />
+                {conflicts.length} Conflict{conflicts.length === 1 ? "" : "s"}
+              </Badge>
+            </button>
+          ) : null}
+
+          <Button
+            size="icon"
+            variant="ghost"
+            aria-label={transfersPaused ? "Resume all transfers" : "Pause all transfers"}
+            onClick={toggleAllTransfersPaused}
+          >
+            {transfersPaused ? (
+              <Play className="h-3.5 w-3.5" strokeWidth={1.5} aria-hidden="true" />
+            ) : (
+              <Pause className="h-3.5 w-3.5" strokeWidth={1.5} aria-hidden="true" />
+            )}
+          </Button>
+
+          <Button
+            size="sm"
+            variant="ghost"
+            onClick={() => navigate("activity")}
+          >
+            <span className="hidden sm:inline">Console</span>
+            <ExternalLink className="h-3.5 w-3.5" strokeWidth={1.5} aria-hidden="true" />
+          </Button>
+        </div>
+      </div>
+
+      {/* Expanded queue list */}
+      {expanded ? (
+        <div className="min-h-0 flex-1 overflow-y-auto border-t border-hairline divide-y divide-hairline">
+          {transfers.length === 0 ? (
+            <div className="flex h-full items-center justify-center text-[12px] text-ink-muted">
+              No active transfers.
+            </div>
+          ) : (
+            transfers.map((tx) => (
+              <div
+                key={tx.id}
+                className="flex h-10 items-center gap-3 px-4 text-[12px]"
+              >
+                {tx.direction === "upload" ? (
+                  <ArrowUp className="h-3.5 w-3.5 shrink-0 text-accent-text" strokeWidth={1.5} aria-hidden="true" />
+                ) : (
+                  <ArrowDown className="h-3.5 w-3.5 shrink-0 text-info" strokeWidth={1.5} aria-hidden="true" />
+                )}
+                <span className="min-w-0 flex-1 truncate font-mono text-ink-strong" title={tx.fileName}>
+                  {tx.fileName}
+                </span>
+                <span className="hidden w-20 shrink-0 text-right font-mono text-[11px] tabular-nums text-ink-muted sm:inline">
+                  {tx.speedBytesPerSec ? `${formatBytes(tx.speedBytesPerSec)}/s` : "-"}
+                </span>
+                <span className="hidden w-12 shrink-0 text-right font-mono text-[11px] tabular-nums text-ink-muted md:inline">
+                  {formatEta(tx.etaSeconds)}
+                </span>
+                <div className="w-20 shrink-0">
+                  <Badge
+                    tone={
+                      tx.status === "completed"
+                        ? "success"
+                        : tx.status === "failed"
+                          ? "danger"
+                          : tx.status === "paused"
+                            ? "warning"
+                            : tx.status === "active"
+                              ? "accent"
+                              : "neutral"
+                    }
+                  >
+                    {tx.status.toUpperCase()}
+                  </Badge>
+                </div>
+              </div>
+            ))
           )}
         </div>
-      </button>
-
-      {/* Expanded Drawer */}
-      {transferHubExpanded && (
-        <div className="px-5 pb-4 pt-1 max-h-48 overflow-y-auto space-y-2 border-t border-strata-border/60">
-          {transfers.map((item) => (
-            <div
-              key={item.id}
-              className="p-2.5 rounded-xl bg-strata-card border border-strata-border flex items-center justify-between gap-4"
-            >
-              <div className="flex items-center gap-2.5 min-w-0">
-                {item.status === "completed" ? (
-                  <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
-                ) : item.direction === "upload" ? (
-                  <ArrowUp className="w-4 h-4 text-indigo-400 shrink-0" />
-                ) : (
-                  <ArrowDown className="w-4 h-4 text-sky-400 shrink-0" />
-                )}
-                <div className="min-w-0">
-                  <div className="text-xs font-medium text-slate-200 truncate">
-                    {item.fileName}
-                  </div>
-                  <div className="text-[10px] font-mono text-slate-400">
-                    {formatBytes(item.sizeBytes)} •{" "}
-                    {item.status === "completed"
-                      ? "Completed"
-                      : `${formatBytes(item.speedBytesPerSec)}/s`}
-                  </div>
-                </div>
-              </div>
-
-              <div className="w-44 shrink-0">
-                <div className="flex justify-between text-[10px] font-mono text-slate-400 mb-1">
-                  <span className="uppercase">{item.direction}</span>
-                  <span>{item.progressPercent}%</span>
-                </div>
-                <div className="w-full h-1.5 bg-slate-800 rounded-full overflow-hidden">
-                  <div
-                    className={`h-full rounded-full ${
-                      item.status === "completed"
-                        ? "bg-emerald-400"
-                        : "bg-indigo-500"
-                    }`}
-                    style={{ width: `${item.progressPercent}%` }}
-                  />
-                </div>
-              </div>
-            </div>
-          ))}
-        </div>
-      )}
+      ) : null}
     </div>
   );
-};
+}

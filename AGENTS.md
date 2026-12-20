@@ -49,7 +49,8 @@ Never commit or push directly to `main`, never use `--no-verify`, and never forc
 1. Create a focused `<type>/<slug>` branch from up-to-date `main`.
 2. Implement changes inside the boundaries above. When features, architecture, or milestones change, update [`memory/PROJECT_STATE.md`](./memory/PROJECT_STATE.md) and [`memory/MILESTONES.md`](./memory/MILESTONES.md), and prepend the next sequential `[BB-XXX]` entry to [`memory/BLACKBOX.md`](./memory/BLACKBOX.md).
 3. Run all verification gates locally until every command exits `0`:
-   - `npm run verify:all` (`verify:lexicon`, `verify:skills`, `verify:ux`, `typecheck`, `build`)
+   - `npm run verify:all` (`verify:lexicon`, `verify:skills`, `verify:tokens`, `verify:ux`, `typecheck`, `build`)
+   - `npm run ui:verify` (headless Chrome visual, layout, and WCAG 2.1 AA audit)
    - `cargo fmt --manifest-path src-tauri/Cargo.toml --all -- --check`
    - `cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings`
    - `cargo test --manifest-path src-tauri/Cargo.toml`

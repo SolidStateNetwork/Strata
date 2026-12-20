@@ -13,8 +13,8 @@
 | **Summary** | Modern Open-Source Cloud Sync & Virtual Drive Client ("Best of rclone & Insync") |
 | **Target Platforms** | **Linux** (Wayland / X11) & **Windows** (Windows 10 / 11) |
 | **License** | **GNU General Public License v3.0 (GPL-3.0)** |
-| **Tech Stack** | **Tauri v2 (Rust)** + **React 19 / TypeScript / Tailwind CSS** + **`rclone rcd` Engine** |
-| **Current Phase** | 🟢 **Phase 0 & 1 Completed** -> Ready for **Phase C (Tailwind v4 / UI Rewrite) & Phase 2 (Rclone Engine Bridge, OS Keyring & Provider Onboarding)** |
+| **Tech Stack** | **Tauri v2 (Rust)** + **React 19 / TypeScript / Tailwind CSS v4 / coss ui (Base UI)** + **`rclone rcd` Engine** |
+| **Current Phase** | 🟢 **Phase 0, 1 & Phase C UI Rewrite Completed** -> Ready for **Phase D (Higgsfield Assets & README Overhaul) & Phase 2 (Rclone Engine Bridge, OS Keyring & Provider Onboarding)** |
 
 ---
 
@@ -22,9 +22,9 @@
 
 | Module ID | Component | Path / Scope | Description | Status |
 | :--- | :--- | :--- | :--- | :---: |
-| **`ARCH-LEXICON`** | **Architecture & AI Lexicon** | `architecture/`, `memory/`, `.agents/`, `DESIGN.md`, `UX.md`, `AGENTS.md` | Multi-OS Governance v2, `DESIGN.md` v2, `UX.md` v1, `25` Merkle-pinned skills, `assets/manifest.json`, clean-room Node.js `.mjs` gates, Tauri CSP hardening & Node 24 Linux/Windows CI matrix | 🟢 `READY` |
-| **`UI-SHELL`** | **Modern Desktop Cockpit** | `src/components/layout/` | 3-column layout, dark theme, sidebar, storage usage bars & policy inspector drawer | 🟢 `READY` |
-| **`UI-EXPLORER`** | **Visual Folder Tree & 3-Mode Switch** | `src/components/explorer/`, `modes/` | Selective sync tree, mode switcher (`Stream` \| `Hybrid Pin` \| `Full Mirror`), status badges | 🟢 `READY` |
+| **`ARCH-LEXICON`** | **Architecture & AI Lexicon** | `architecture/`, `memory/`, `.agents/`, `DESIGN.md`, `UX.md`, `AGENTS.md` | Multi-OS Governance v2, `DESIGN.md` v2, `UX.md` v1, `25` Merkle-pinned skills, `assets/manifest.json`, clean-room Node.js `.mjs` gates (`verify:tokens`, `ui:verify`), Tauri CSP hardening & Node 24 Linux/Windows CI matrix | 🟢 `READY` |
+| **`UI-SHELL`** | **Tactile Precision Desktop Cockpit** | `src/components/ui/`, `ux/`, `layout/`, `overlays/`, `src/routes/` | Tailwind CSS v4, self-hosted `@fontsource-variable/*`, Dual-Theme Amber/Copper (`data-mode="dark"\|"light"`), `coss ui` (Base UI), `react-resizable-panels` v4 split panes, `4` `UX.md` routes, `CommandPalette`, `ConflictModal`, `ToastRegion`, `ui:verify` (`12/12` renders) | 🟢 `READY` |
+| **`UI-EXPLORER`** | **Headless Folder Tree & 3-Mode Switch** | `src/components/explorer/`, `modes/`, `src/routes/remotes/[remoteId]/files.tsx` | `@headless-tree/react` `28px` rows, tri-state selective sync (`Space`), `Pin Offline` (`P` + Tier-1 Undo), 3-mode `SegmentedSwitch` (`Stream` \| `Hybrid` \| `Mirror`), IEC byte units & copy-checkmark path chip | 🟢 `READY` |
 | **`CORE-RCD`** | **Rclone RC Daemon Controller** | `src-tauri/src/engine/` | Persistent `rclone rcd` JSON-RPC client (Unix socket / authenticated loopback) | ⚪ `PLANNED (M2)` |
 | **`CORE-SECURITY`** | **OS Keyring & 1-Click Crypt** | `src-tauri/src/security/` | Encryption of `rclone.conf` via OS Keyring + zero-knowledge `crypt` setup wizard | ⚪ `PLANNED (M2)` |
 | **`MODE-STREAM`** | **Virtual Drive (Lightweight Mount)** | `src-tauri/src/mount/` | `FUSE3` (Linux) & `WinFsp` drive mount (`Z:` on Windows) with VFS cache manager | ⚪ `PLANNED (M3)` |
