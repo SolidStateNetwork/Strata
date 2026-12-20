@@ -1,8 +1,8 @@
 # Higgsfield & Nano Banana 3 Production Shotlist
 
-> **Status:** `PENDING APPROVAL` (0 credits spent)
+> **Status:** `APPROVED BY PROJECT LEAD` (2026-12-20 — 52 Credits Concept Pass Budget Authorized; Pending Local CLI/MCP Execution)
 > **Total Credits Spent To Date:** `0` (`assets/manifest.json` -> `totalCreditsSpent: 0`)
-> **Governance:** Follow `.agents/skills/higgsfield-desktop-assets/SKILL.md` strictly. Do not invoke any paid generation endpoint before explicit written approval from the project lead.
+> **Governance:** Follow `.agents/skills/higgsfield-desktop-assets/SKILL.md` strictly. Do not exceed the authorized `52`-credit concept pass budget without fresh written approval from the project lead.
 
 ## 1. Visual Brand Anchor (`DESIGN.md` v2)
 
@@ -47,16 +47,44 @@ Optional refinement budget (not spent unless requested after concept review):
 ### 3.5 `vault-crypt-shield` (`1:1`, Transparent PNG -> WebP)
 - **Prompt:** `Minimalist industrial isometric emblem of an anodized dark obsidian (#0C0D0F to #141619) modular security vault enclosure sealed by a recessed machined copper locking seam (#B45309 to #F59E0B) with subtle brushed aluminum edges. Represents zero-knowledge client-side encrypted storage. Centered composition, crisp tactile lighting, zero text or numbers, Background: Transparent. Negative: no purple neon, no indigo gradients, no glowing Matrix code, no sparkle icons, no stock glass orbs, no watermark.`
 
-## 4. Approved Execution Sequence (Run Only After Explicit Sign-Off)
+## 4. Approved Execution Sequence (Local Workstation CLI / MCP)
 
-1. Generate the 5 initial `1K` concept assets with transparent backgrounds via Higgsfield MCP or `@higgsfield/cli`.
-2. Inspect each candidate on both `#FAFAFA` (Paper Light) and `#0C0D0F` (Obsidian Dark) canvases.
-3. Apply single-object Nano Banana 3 edits on winning candidates instead of regenerating full scenes.
-4. Upscale approved winners only; optimize onboarding/vault images to WebP (`<= 250 KB` each).
-5. Replace deterministic icon source only if the rendered raster master outperforms `assets/brand/strata-icon.svg`:
+### Option A: `@higgsfield/cli` (Local Browser OAuth 2.0 PKCE)
+```bash
+# 1. Install CLI and authenticate via browser OAuth 2.0 PKCE loopback
+npm i -g @higgsfield/cli
+higgsfield auth login
+
+# 2. Verify available credit balance before generating (>= 52 credits required)
+higgsfield account
+
+# 3. Generate each 1K concept slot using prompts from Section 3 (example shown for 1:1 & 4:3)
+higgsfield generate create nano_banana_2 \
+  --prompt "<exact prompt from Section 3>" \
+  --aspect_ratio 1:1 \
+  --resolution 1k \
+  --wait \
+  --json
+
+# 4. Run background removal for crisp transparent cutouts when raw output includes a backdrop
+higgsfield generate create image_background_remover \
+  --image_url "<generated-asset-url>" \
+  --wait \
+  --json
+```
+*(Repeat step 3 with `--aspect_ratio 4:3` for `mode-stream-drive`, `mode-hybrid-pin`, and `mode-mirror-local`, and `--aspect_ratio 1:1` for `app-icon-tactile-master` and `vault-crypt-shield`.)*
+
+### Option B: Higgsfield MCP
+Connect your MCP-compatible workstation client to `https://mcp.higgsfield.ai/mcp`, verify available credits first, then generate the five `1K` concept slots from Section 3 with `Background: Transparent` (do not commit MCP tokens or OAuth credentials).
+
+### Post-Generation Review, Optimization & Manifest Logging
+1. Inspect every candidate on both `#FAFAFA` (Paper Light) and `#0C0D0F` (Obsidian Dark) canvases.
+2. Apply single-object Nano Banana 3 edits on winning candidates instead of regenerating full scenes.
+3. Upscale approved winners only and optimize onboarding/vault images to WebP (`<= 250 KB` each, preserving alpha transparency).
+4. Replace deterministic icon source only if the rendered raster master outperforms `assets/brand/strata-icon.svg`:
    ```bash
    npx tauri icon assets/source/app-icon-tactile-master.png
    rm -rf src-tauri/icons/ios src-tauri/icons/android
    ```
-6. Record every generation, edit, and upscale (including discarded attempts) in `assets/manifest.json` and update `totalCreditsSpent` to match the exact sum.
-7. Run `npm run verify:lexicon` to verify `totalCreditsSpent` parity and clean-room rules.
+5. Record every generation, background-removal pass, edit, and upscale (including discarded attempts) in `assets/manifest.json` and update `totalCreditsSpent` to match the exact sum of `assets[].credits`.
+6. Run `npm run verify:lexicon` and `npm run ui:verify` to verify `totalCreditsSpent` parity, clean-room rules, and rendered contrast.

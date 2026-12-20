@@ -24,16 +24,18 @@ Read the matching scoped rule before editing files in its path:
 | `src/**` | [`.agents/rules/desktop-ui-craft.md`](./.agents/rules/desktop-ui-craft.md) | Native desktop ergonomics, dual-theme `--strata-*` tokens, self-hosted fonts, WCAG 2.1 AA |
 
 - **Canonical Specs & Assets:** Visual tokens live in [`DESIGN.md`](./DESIGN.md) (`v2`, "Tactile Precision Utility"); structural desktop layout and route contracts live in [`UX.md`](./UX.md) (`v1`, `npm run verify:ux`); generated assets are tracked in [`assets/manifest.json`](./assets/manifest.json).
-- **Canonical Skills:** 25 skills live under `.agents/skills/` and are integrity-pinned by Merkle SHA-256 in [`skills-lock.json`](./skills-lock.json) (`npm run verify:skills`).
+- **Canonical Skills:** 26 skills live under `.agents/skills/` and are integrity-pinned by Merkle SHA-256 in [`skills-lock.json`](./skills-lock.json) (`npm run verify:skills`).
 - **Cross-Platform Tooling:** All governance hooks, verifiers, and MCP launchers use Node.js 22 `.mjs` scripts ([`.agents/hooks.json`](./.agents/hooks.json), `scripts/init-project.mjs`). Run `npm run doctor` to inspect host readiness.
+- **Enterprise DevOps Manager Trigger (`manager`):** When a session starts with `manager` or `devops-manager`, load [`.agents/skills/strata-devops-manager/SKILL.md`](./.agents/skills/strata-devops-manager/SKILL.md), remain strictly read-only on product code and Git state, run `npm run manager:audit`, deliver the executive report in German, and output the next copy-pasteable `TASK.md`.
 - **Architecture & Memory:** Consult [`architecture/`](./architecture/) (`00`–`04`), [`memory/PROJECT_STATE.md`](./memory/PROJECT_STATE.md), [`memory/MILESTONES.md`](./memory/MILESTONES.md), and [`memory/BLACKBOX.md`](./memory/BLACKBOX.md) before architectural changes.
 
-### On-Demand Skill Routing (`25` Pinned Skills)
+### On-Demand Skill Routing (`26` Pinned Skills)
 
 Load only the skills matching the active task domain:
 
 | Task Domain | Skills (`.agents/skills/<name>/SKILL.md`) |
 | :--- | :--- |
+| **Enterprise DevOps Manager (Read-Only Audit & `TASK.md`)** | `strata-devops-manager` |
 | **Tauri v2, Rust & Multi-OS Backend** | `strata-tauri-multi-os`, `property-based-testing` |
 | **`rclone rcd`, Keyring & Zero-Knowledge Security** | `strata-rclone-security`, `sharp-edges`, `differential-review` |
 | **Supply Chain & GitHub Actions Auditing** | `supply-chain-risk-auditor`, `agentic-actions-auditor` |

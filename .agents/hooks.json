@@ -8,6 +8,7 @@
     "verifyTokens": "npm run verify:tokens",
     "uiVerify": "npm run ui:verify",
     "verifyAll": "npm run verify:all",
-    "doctor": "npm run doctor"
+    "doctor": "npm run doctor",
+    "managerStatus": "npm run manager:status"
   }
 }

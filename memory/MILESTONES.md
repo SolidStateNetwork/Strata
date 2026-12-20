@@ -12,6 +12,7 @@ This document governs the full development lifecycle of **Strata** from its arch
 - [x] **M0.4:** Clean-slate commit, 100% English repository standardization, and GitHub Actions CI pipeline verification on `SolidStateNetwork/Strata`.
 - [x] **M0.5:** Multi-OS AI governance v2, clean-room Node.js verification gates (`.agents/scripts/*.mjs`, `scripts/init-project.mjs`), scoped rules (`rust-tauri-multi-os.md`, `desktop-ui-craft.md`), Tauri v2 CSP hardening, and Linux/Windows Rust CI matrix.
 - [x] **M0.6:** Provision `25` Merkle-pinned agent skills (`22` upstream + `3` custom Strata skills), author `DESIGN.md` v2 ("Tactile Precision Utility"), `UX.md` v1 (strict desktop specification + `verify:ux`), initialize `assets/manifest.json`, and upgrade CI actions to Node 24 (`actions/checkout@v7`, `actions/setup-node@v7`) with hardened Linux `apt` install.
+- [x] **M0.7:** Add read-only Enterprise DevOps Manager skill/CLI (`strata-devops-manager`, `scripts/manager-status.mjs`, `npm run manager:audit`, `26` Merkle-pinned skills) and record project lead approval for the `52`-credit Higgsfield concept pass in `assets/HIGGSFIELD_SHOTLIST.md` (`totalCreditsSpent: 0` pending local execution).
 
 ---
 

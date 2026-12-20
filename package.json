@@ -17,6 +17,8 @@
     "verify:all": "npm run verify:lexicon && npm run verify:skills && npm run verify:tokens && npm run verify:ux && npm run typecheck && npm run build",
     "ui:verify": "node scripts/ui-verify.mjs",
     "doctor": "node scripts/init-project.mjs --doctor",
+    "manager:status": "node scripts/manager-status.mjs",
+    "manager:audit": "node scripts/manager-status.mjs --verify",
     "test": "npm run verify:lexicon && npm run verify:skills && npm run verify:tokens && npm run verify:ux",
     "preview": "vite preview",
     "tauri": "tauri"

@@ -58,6 +58,8 @@ const REQUIRED_FILES = [
   "assets/readme/architecture.svg",
   "assets/readme/cockpit-dark.png",
   "assets/readme/cockpit-light.png",
+  "scripts/manager-status.mjs",
+  ".agents/skills/strata-devops-manager/SKILL.md",
 ];
 
 const FORBIDDEN_PATHS = [
