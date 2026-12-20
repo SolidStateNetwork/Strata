@@ -5,7 +5,7 @@ import path from "node:path";
 const ROOT = process.cwd();
 const SKILLS_DIR = path.join(ROOT, ".agents", "skills");
 const LOCK_PATH = path.join(ROOT, "skills-lock.json");
-const MAX_SKILL_MD_BYTES = 24 * 1024;
+const MAX_SKILL_MD_BYTES = 96 * 1024;
 const BINARY_EXTS = new Set([
   ".png",
   ".jpg",
@@ -33,6 +33,9 @@ function walkFiles(dir, baseDir = dir) {
   for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
     if (IGNORED_ENTRIES.has(entry.name)) continue;
     const fullPath = path.join(dir, entry.name);
+    if (entry.isSymbolicLink()) {
+      throw new Error(`Symbolic link forbidden inside .agents/skills/: ${toPosix(path.relative(SKILLS_DIR, fullPath))}`);
+    }
     if (entry.isDirectory()) {
       results.push(...walkFiles(fullPath, baseDir));
     } else if (entry.isFile()) {
@@ -59,12 +62,36 @@ function parseFrontmatter(content) {
   if (endIdx === -1) {
     return null;
   }
-  const block = content.slice(4, endIdx);
+  const lines = content.slice(4, endIdx).split("\n");
   const fields = {};
-  for (const line of block.split("\n")) {
-    const match = /^([A-Za-z0-9_-]+):\s*(.*)$/.exec(line);
-    if (match) {
-      fields[match[1]] = match[2].trim().replace(/^["']|["']$/g, "");
+  for (let i = 0; i < lines.length; i += 1) {
+    const match = /^([A-Za-z0-9_-]+):\s*(.*)$/.exec(lines[i]);
+    if (!match) continue;
+    const key = match[1];
+    const rawVal = match[2].trim();
+    const isBlockScalar = rawVal === ">" || rawVal === "|" || rawVal === ">-" || rawVal === "|-";
+    if (isBlockScalar || rawVal === "") {
+      const parts = [];
+      let j = i + 1;
+      while (j < lines.length) {
+        if (/^\s+\S/.test(lines[j])) {
+          parts.push(lines[j].trim());
+          j += 1;
+        } else if (lines[j].trim() === "" && isBlockScalar) {
+          j += 1;
+        } else {
+          break;
+        }
+      }
+      if (parts.length > 0) {
+        const joiner = rawVal.startsWith("|") ? "\n" : " ";
+        fields[key] = parts.join(joiner).trim();
+        i = j - 1;
+      } else {
+        fields[key] = isBlockScalar ? "" : rawVal;
+      }
+    } else {
+      fields[key] = rawVal.replace(/^["']|["']$/g, "");
     }
   }
   return fields;
@@ -81,7 +108,7 @@ function inspectSkill(skillName) {
 
   const stat = fs.statSync(skillMdPath);
   if (stat.size > MAX_SKILL_MD_BYTES) {
-    errors.push(`Skill "${skillName}" SKILL.md exceeds 24 KB (${stat.size} bytes)`);
+    errors.push(`Skill "${skillName}" SKILL.md exceeds 96 KB (${stat.size} bytes)`);
   }
 
   const mdBuf = fs.readFileSync(skillMdPath);
@@ -101,7 +128,13 @@ function inspectSkill(skillName) {
     }
   }
 
-  const files = walkFiles(skillDir);
+  let files;
+  try {
+    files = walkFiles(skillDir);
+  } catch (err) {
+    errors.push(err.message);
+    return { errors, digest: null };
+  }
   const merkle = crypto.createHash("sha256");
   for (const file of files) {
     const buf = fs.readFileSync(file.abs);

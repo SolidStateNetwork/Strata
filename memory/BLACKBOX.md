@@ -34,6 +34,20 @@
 
 ## 📜 Chronological Engineering Log (Newest First)
 
+### [BB-008] 2026-12-20 20:45 (UTC) — [ARCH-LEXICON] Phase B: 25 Merkle-Pinned Skills, DESIGN.md v2, UX.md v1 & Node 24 CI Upgrades
+- **Actor:** Antigravity AI (Architecture & Skills Engineer)
+- **Type:** `ARCHITECTURE` | `UI` | `SECURITY`
+- **Affected Modules:** `ARCH-LEXICON`
+- **Goal / Context:** Equip Strata with a curated, Merkle-pinned multi-domain agent skill ecosystem (`25` skills), authoritative visual (`DESIGN.md` v2) and structural (`UX.md` v1) specifications prior to Phase C UI rewrite, and integrate approved Phase A CI/formatting follow-up fixes.
+- **Steps Performed:**
+  1. Upgraded `.github/workflows/ci.yml` actions to Node 24 native `actions/checkout@v7` and `actions/setup-node@v7`, and hardened Linux `apt-get` against transient `microsoft-prod.list` `403` flakes with `Acquire::Retries=3`.
+  2. Replaced raw LaTeX `$\rightarrow$` with plain ASCII `->` in `memory/PROJECT_STATE.md` for clean terminal briefings.
+  3. Upgraded `.agents/scripts/verify-skills-lock.mjs` (`MAX_SKILL_MD_BYTES` `24 KB` -> `96 KB`, symlink rejection in `walkFiles()`, and multiline YAML scalar parsing in `parseFrontmatter()`).
+  4. Removed `.agents/skills/.gitkeep`, provisioned `22` curated upstream skills (`ux-md-generator`, `design-md`, `oil-*`, `git-ship`, `antislop*`, Trail of Bits auditors/PBT, `vercel-react-best-practices`, `beautify-github-readme`, `systematic-debugging`, `verification-before-completion`) with LF normalization, authored `3` custom Strata skills (`strata-tauri-multi-os`, `strata-rclone-security`, `higgsfield-desktop-assets`), initialized `assets/manifest.json` (`totalCreditsSpent: 0`), and pinned all `25` skills in `skills-lock.json`.
+  5. Authored 17-section `DESIGN.md` v2 ("Tactile Precision Utility", dual-polarity `#FAFAFA`/`#0C0D0F`, copper/amber `#B45309`/`#F59E0B`, Dial `2/2/2`) and 12-section `UX.md` v1 (`desktop-app`, `developer-tool`, 4 archetypes, 4-state matrix, `Ctrl+K` / `Ctrl+1..3` choreography).
+  6. Wired `DESIGN.md`, `UX.md`, and `assets/manifest.json` credit-sum checks into `.agents/scripts/verify-lexicon-completeness.mjs`, added `verify:ux` to `package.json` (`verify:all` and `test`), updated `AGENTS.md` with the 25-skill routing table, and synced `memory/PROJECT_STATE.md` and `memory/MILESTONES.md` (`M0.6`).
+- **Verification:** Verified locally with `node scripts/init-project.mjs`, `npm run verify:all`, `npm run doctor`, `cargo fmt --all -- --check`, `cargo clippy --all-targets -- -D warnings`, and `cargo test`.
+
 ### [BB-007] 2026-12-20 20:15 (UTC) — [ARCH-LEXICON / CORE-RCD] Phase A: Multi-OS AI Governance, Clean-Room Node.js Gates & Linux/Windows Rust CI Matrix
 - **Actor:** Antigravity AI (DevOps Engineer)
 - **Type:** `ARCHITECTURE` | `SECURITY` | `ENGINE`

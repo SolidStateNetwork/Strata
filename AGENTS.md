@@ -23,9 +23,24 @@ Read the matching scoped rule before editing files in its path:
 | `src-tauri/**` | [`.agents/rules/rust-tauri-multi-os.md`](./.agents/rules/rust-tauri-multi-os.md) | `PathBuf`, `CREATE_NO_WINDOW`, `#[cfg(target_os)]` isolation, typed IPC errors, strict CSP |
 | `src/**` | [`.agents/rules/desktop-ui-craft.md`](./.agents/rules/desktop-ui-craft.md) | Native desktop ergonomics, dual-theme `--strata-*` tokens, self-hosted fonts, WCAG 2.1 AA |
 
-- **Canonical Skills:** Stored under `.agents/skills/` and integrity-pinned by Merkle SHA-256 in [`skills-lock.json`](./skills-lock.json) (`npm run verify:skills`).
+- **Canonical Specs & Assets:** Visual tokens live in [`DESIGN.md`](./DESIGN.md) (`v2`, "Tactile Precision Utility"); structural desktop layout and route contracts live in [`UX.md`](./UX.md) (`v1`, `npm run verify:ux`); generated assets are tracked in [`assets/manifest.json`](./assets/manifest.json).
+- **Canonical Skills:** 25 skills live under `.agents/skills/` and are integrity-pinned by Merkle SHA-256 in [`skills-lock.json`](./skills-lock.json) (`npm run verify:skills`).
 - **Cross-Platform Tooling:** All governance hooks, verifiers, and MCP launchers use Node.js 22 `.mjs` scripts ([`.agents/hooks.json`](./.agents/hooks.json), `scripts/init-project.mjs`). Run `npm run doctor` to inspect host readiness.
 - **Architecture & Memory:** Consult [`architecture/`](./architecture/) (`00`–`04`), [`memory/PROJECT_STATE.md`](./memory/PROJECT_STATE.md), [`memory/MILESTONES.md`](./memory/MILESTONES.md), and [`memory/BLACKBOX.md`](./memory/BLACKBOX.md) before architectural changes.
+
+### On-Demand Skill Routing (`25` Pinned Skills)
+
+Load only the skills matching the active task domain:
+
+| Task Domain | Skills (`.agents/skills/<name>/SKILL.md`) |
+| :--- | :--- |
+| **Tauri v2, Rust & Multi-OS Backend** | `strata-tauri-multi-os`, `property-based-testing` |
+| **`rclone rcd`, Keyring & Zero-Knowledge Security** | `strata-rclone-security`, `sharp-edges`, `differential-review` |
+| **Supply Chain & GitHub Actions Auditing** | `supply-chain-risk-auditor`, `agentic-actions-auditor` |
+| **Design System, UX Spec & Visual Assets** | `design-md`, `ux-md-generator`, `higgsfield-desktop-assets` |
+| **React 19 UI, Motion & Browser Verification** | `vercel-react-best-practices`, `oil-motion-effect`, `oil-visual-audit` |
+| **Anti-Slop Quality Filters** | `antislop`, `antislop-ui`, `antislop-human`, `antislop-copywriting`, `antislop-code`, `antislop-layoutmobile`, `antislop-pixel` |
+| **Engineering Workflow, Debugging & Docs** | `oil-dev`, `systematic-debugging`, `verification-before-completion`, `beautify-github-readme`, `git-ship` |
 
 ## 3. Delivery Workflow (Feature Branch, PR & Green Multi-OS CI)
 
@@ -34,7 +49,7 @@ Never commit or push directly to `main`, never use `--no-verify`, and never forc
 1. Create a focused `<type>/<slug>` branch from up-to-date `main`.
 2. Implement changes inside the boundaries above. When features, architecture, or milestones change, update [`memory/PROJECT_STATE.md`](./memory/PROJECT_STATE.md) and [`memory/MILESTONES.md`](./memory/MILESTONES.md), and prepend the next sequential `[BB-XXX]` entry to [`memory/BLACKBOX.md`](./memory/BLACKBOX.md).
 3. Run all verification gates locally until every command exits `0`:
-   - `npm run verify:all` (`verify:lexicon`, `verify:skills`, `typecheck`, `build`)
+   - `npm run verify:all` (`verify:lexicon`, `verify:skills`, `verify:ux`, `typecheck`, `build`)
    - `cargo fmt --manifest-path src-tauri/Cargo.toml --all -- --check`
    - `cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings`
    - `cargo test --manifest-path src-tauri/Cargo.toml`
