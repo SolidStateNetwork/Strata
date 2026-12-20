@@ -1,0 +1,67 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="460" viewBox="0 0 1200 460" role="img" aria-labelledby="arch-title arch-desc">
+  <title id="arch-title">Strata Four-Tier System Architecture</title>
+  <desc id="arch-desc">Four-tier architecture diagram showing Desktop Cockpit connected via typed Tauri v2 IPC to the Strata Core Daemon in Rust, connected via Unix socket or authenticated loopback to rclone rcd, connecting over TLS to over 70 cloud providers.</desc>
+
+  <!-- Outer frame -->
+  <rect width="1200" height="460" rx="18" fill="#0C0D0F" />
+  <rect x="1" y="1" width="1198" height="458" rx="17" fill="none" stroke="#252932" stroke-width="2" />
+
+  <!-- Tier 1: Desktop Cockpit -->
+  <g id="tier-ui" transform="translate(40 20)">
+    <rect x="0" y="0" width="1120" height="68" rx="10" fill="#141619" stroke="#252932" stroke-width="1.5" />
+    <rect x="0" y="0" width="8" height="68" rx="4" fill="#F59E0B" />
+    <text x="28" y="28" fill="#F59E0B" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="18" font-weight="600">TIER 1 · DESKTOP COCKPIT</text>
+    <text x="28" y="54" fill="#F3F4F6" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif" font-size="20" font-weight="500">React 19  ·  Tailwind CSS v4  ·  coss ui (Base UI)  ·  Headless Tree  ·  Resizable Panes</text>
+  </g>
+
+  <!-- Connector 1 <-> 2 -->
+  <g id="conn-ipc">
+    <line x1="600" y1="90" x2="600" y2="136" stroke="#F59E0B" stroke-width="2" />
+    <polygon points="595,96 600,88 605,96" fill="#F59E0B" />
+    <polygon points="595,130 600,138 605,130" fill="#F59E0B" />
+    <rect x="448" y="99" width="304" height="28" rx="6" fill="#0C0D0F" stroke="#252932" stroke-width="1.2" />
+    <text x="600" y="119" text-anchor="middle" fill="#FBBF24" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="18" font-weight="500">Typed Tauri v2 IPC</text>
+  </g>
+
+  <!-- Tier 2: Strata Core Daemon -->
+  <g id="tier-core" transform="translate(40 138)">
+    <rect x="0" y="0" width="1120" height="68" rx="10" fill="#181510" stroke="#D97706" stroke-width="1.8" />
+    <rect x="0" y="0" width="8" height="68" rx="4" fill="#F59E0B" />
+    <text x="28" y="28" fill="#FBBF24" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="18" font-weight="600">TIER 2 · STRATA CORE DAEMON (RUST 2024)</text>
+    <text x="28" y="54" fill="#F3F4F6" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif" font-size="20" font-weight="500">Orchestrator  ·  notify Debouncer  ·  OS Keyring Bridge  ·  System Tray</text>
+  </g>
+
+  <!-- Connector 2 <-> 3 -->
+  <g id="conn-rpc">
+    <line x1="600" y1="208" x2="600" y2="254" stroke="#38BDF8" stroke-width="2" />
+    <polygon points="595,214 600,206 605,214" fill="#38BDF8" />
+    <polygon points="595,248 600,256 605,248" fill="#38BDF8" />
+    <rect x="330" y="217" width="540" height="28" rx="6" fill="#0C0D0F" stroke="#252932" stroke-width="1.2" />
+    <text x="600" y="237" text-anchor="middle" fill="#38BDF8" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="18" font-weight="500">Unix 0600 Socket (Linux) / Auth Loopback (Win)</text>
+  </g>
+
+  <!-- Tier 3: rclone rcd Engine -->
+  <g id="tier-engine" transform="translate(40 256)">
+    <rect x="0" y="0" width="1120" height="68" rx="10" fill="#141619" stroke="#38BDF8" stroke-width="1.5" />
+    <rect x="0" y="0" width="8" height="68" rx="4" fill="#38BDF8" />
+    <text x="28" y="28" fill="#38BDF8" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="18" font-weight="600">TIER 3 · RCLONE RCD ENGINE (JSON-RPC)</text>
+    <text x="28" y="54" fill="#F3F4F6" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif" font-size="20" font-weight="500">VFS Mount (FUSE3 / WinFsp)  ·  Bisync &amp; Mirror  ·  rclone crypt (XSalsa20)</text>
+  </g>
+
+  <!-- Connector 3 <-> 4 -->
+  <g id="conn-tls">
+    <line x1="600" y1="326" x2="600" y2="372" stroke="#34D399" stroke-width="2" />
+    <polygon points="595,332 600,324 605,332" fill="#34D399" />
+    <polygon points="595,366 600,374 605,366" fill="#34D399" />
+    <rect x="424" y="335" width="352" height="28" rx="6" fill="#0C0D0F" stroke="#252932" stroke-width="1.2" />
+    <text x="600" y="355" text-anchor="middle" fill="#34D399" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="18" font-weight="500">TLS / Client-Side Encrypted</text>
+  </g>
+
+  <!-- Tier 4: 70+ Cloud Providers -->
+  <g id="tier-clouds" transform="translate(40 374)">
+    <rect x="0" y="0" width="1120" height="68" rx="10" fill="#141619" stroke="#252932" stroke-width="1.5" />
+    <rect x="0" y="0" width="8" height="68" rx="4" fill="#34D399" />
+    <text x="28" y="28" fill="#34D399" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="18" font-weight="600">TIER 4 · 70+ CLOUD PROVIDERS</text>
+    <text x="28" y="54" fill="#F3F4F6" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif" font-size="20" font-weight="500">Google Drive  ·  OneDrive  ·  Dropbox  ·  Proton  ·  Nextcloud  ·  S3  ·  SFTP</text>
+  </g>
+</svg>

@@ -1,136 +1,132 @@
-# ⚡ Strata
+<p align="center">
+  <img src="./assets/readme/hero.svg" width="100%" alt="Strata: Open-source cloud sync and virtual drive client for Linux and Windows" />
+</p>
 
-> **The modern, open-source cloud sync & virtual drive client for Linux and Windows.**  
-> Combining the multi-cloud power and encryption of **rclone** with the intuitive real-time selective sync, mirroring, and desktop integration of **Insync** — built with **Tauri v2 (Rust)** and **React**.
+<p align="center">
+  <a href="https://github.com/SolidStateNetwork/Strata/actions/workflows/ci.yml"><img src="https://github.com/SolidStateNetwork/Strata/actions/workflows/ci.yml/badge.svg" alt="GitHub Actions CI" /></a>
+  <a href="./LICENSE"><img src="https://img.shields.io/badge/License-GPL--3.0-34D399?style=flat-square&labelColor=141619" alt="License: GPL-3.0" /></a>
+  <img src="https://img.shields.io/badge/Platform-Linux%20%7C%20Windows-38BDF8?style=flat-square&labelColor=141619" alt="Platform: Linux and Windows" />
+  <img src="https://img.shields.io/badge/Stack-Tauri%20v2%20%2B%20Rust%20%2B%20React%2019-F59E0B?style=flat-square&labelColor=141619" alt="Stack: Tauri v2, Rust, and React 19" />
+  <a href="./UX.md"><img src="https://img.shields.io/badge/UX.md-v1.0%20Validated-34D399?style=flat-square&labelColor=141619" alt="UX.md v1.0 Validated" /></a>
+  <a href="./DESIGN.md"><img src="https://img.shields.io/badge/DESIGN.md-v2-F59E0B?style=flat-square&labelColor=141619" alt="DESIGN.md v2" /></a>
+</p>
 
-[![License: GPL v3](https://img.shields.io/badge/License-GPLv3-blue.svg)](./LICENSE)
-[![Platform: Linux & Windows](https://img.shields.io/badge/Platform-Linux%20%7C%20Windows-informational)](#)
-[![Engine: rclone](https://img.shields.io/badge/Engine-rclone%20RC-orange)](#)
-[![Stack: Tauri v2 + Rust + React](https://img.shields.io/badge/Stack-Tauri%20v2%20%2B%20Rust%20%2B%20React-purple)](#)
+Strata is an open-source desktop client for Linux and Windows that wraps `rclone rcd` inside a lightweight Tauri v2 (Rust + React 19) cockpit. It unifies virtual drive mounts, real-time offline folder mirroring, selective smart pinning, and client-side `rclone crypt` vaults in one native interface.
 
----
+## Desktop Cockpit Preview
 
-## 🌟 Why Strata?
+Both color polarities are derived from a single token dictionary in [`DESIGN.md`](./DESIGN.md) and verified automatically at `1320x840` and `1024x680` with `axe`/WCAG contrast checks.
 
-Power users on **Linux** and **Windows** have long faced a frustrating trade-off when managing cloud storage:
-- **rclone** is an engineering masterpiece supporting **70+ cloud providers**, `crypt` zero-knowledge encryption, `bisync`, and `mount` — but lacks a modern, unified desktop GUI and real-time file-watcher out of the box.
-- **Insync** offers great desktop usability (selective sync trees, arbitrary local folder mapping, ignore rules, conflict resolution), but is **closed-source, expensive (per-account licensing)**, limited to only 3 providers, and features a dated UI.
+| Obsidian Dark (Default) | Neutral Paper Light |
+| :---: | :---: |
+| <img src="./assets/readme/cockpit-dark.png" alt="Strata desktop cockpit in Obsidian Dark mode showing the sidebar, selective sync folder tree, policy inspector, and transfer status bar" width="100%" /> | <img src="./assets/readme/cockpit-light.png" alt="Strata desktop cockpit in Neutral Paper Light mode showing the sidebar, selective sync folder tree, policy inspector, and transfer status bar" width="100%" /> |
 
-**Strata bridges both worlds:** a sleek, lightweight desktop application powered by a **Rust background daemon** and the **rclone engine**, designed from the ground up for flexibility, speed, and visual clarity.
+## Why Strata
 
----
+Desktop users on Linux and Windows usually have to choose between two imperfect options:
 
-## 🎛️ One Tool, Three Storage Modes
+- **rclone (CLI)** supports more than 70 storage backends, client-side encryption (`crypt`), virtual mounts, and bidirectional sync (`bisync`), yet provides no unified desktop interface or built-in real-time filesystem watcher.
+- **Insync** offers selective sync trees, arbitrary local folder mapping, and conflict handling, but is proprietary, billed per account, restricted to three cloud providers, and heavier in idle memory.
 
-Strata never forces you into a single workflow. Every connected remote — or even individual subfolders — can operate in one of three modes:
+Strata pairs a small Rust background daemon with the upstream `rclone rcd` JSON-RPC engine so users keep full upstream provider coverage while operating through one keyboard-driven desktop workspace.
 
-### 1. ☁️ Lightweight Stream Mode (Virtual Drive / Mount)
-Mount your cloud storage as a **native disk drive (`Z:` on Windows via WinFsp)** or **mount folder (`~/Cloud/...` on Linux via FUSE3)**.
-- **Zero local disk footprint:** Browse terabytes of cloud files instantly in Windows Explorer, Dolphin, or Nautilus without downloading everything first.
-- **Smart VFS Caching:** Files stream on demand when opened and cache locally with full offline write tolerance (`vfs-cache-mode full`).
+## Three Storage Modes
 
-### 2. 💾 Full Offline Mirror Mode (Real-Time Local Sync)
-Need 100% physical offline availability on your SSD or NAS? Map any local directory or disk partition to any cloud folder with **instant real-time filesystem watching** (`inotify` / `ReadDirectoryChangesW`) and choose your exact mirror direction:
-- 🔄 **Bi-Directional (`Local ↔ Cloud`):** Two-way real-time sync with visual conflict resolution.
-- ⬆️ **Backup Mirror (`Local → Cloud`):** Mirror local drives to the cloud (with optional cloud archive/trash protection for deleted files).
-- ⬇️ **Download Mirror (`Cloud → Local`):** Keep a local backup drive continuously updated from the cloud.
+Each connected remote, or individual subfolder inside a remote, runs in one of three storage modes.
 
-### 3. 📌 Hybrid Smart Pinning (Best of Both Worlds)
-Have a **5 TB cloud drive** but only a **1 TB laptop SSD**?
-- Mount the entire 5 TB cloud as a lightweight virtual drive so every file is visible at all times.
-- Simply click the **📌 Pin ("Keep Offline")** badge on specific project folders in Strata's visual folder tree to keep those exact directories physically mirrored on disk for offline work on a plane or train.
+<p align="center">
+  <img src="./assets/readme/storage-modes.svg" width="100%" alt="Comparison of Strata storage modes: Stream Mount, Hybrid Smart Pinning, and Full Offline Mirror" />
+</p>
 
----
+- **Stream Mount (virtual drive):** Mounts remote storage at `~/Cloud/<Remote>` on Linux (`FUSE3`) or at a drive letter such as `Z:\` on Windows (`WinFsp`). Files stream on demand through configurable VFS caching (`vfs-cache-mode full`) without occupying local disk space up front.
+- **Hybrid Smart Pinning:** Mounts the full remote tree as a virtual drive so every file remains browsable, then pins chosen project folders locally for offline work.
+- **Full Offline Mirror:** Maps any local folder or drive to a remote path with native filesystem watching (`inotify` on Linux, `ReadDirectoryChangesW` on Windows). Supports two-way sync, upload backup with optional `.strata-archive` soft deletes, and download mirroring.
+- **Zero-Knowledge `rclone crypt` Vaults:** Guided setup encrypts file contents and names client-side (XSalsa20) before data leaves the workstation.
 
-## 🏛️ System Architecture
+## System Architecture
 
-```mermaid
-flowchart TB
-    subgraph UI["🎨 Modern Desktop UI (React + TypeScript + Tailwind CSS)"]
-        Explorer["Visual Folder Tree & Selective Sync"]
-        ModeSwitch["3-Mode Switch: Stream | Hybrid Pin | Full Mirror"]
-        TransferHub["Live Transfer Hub, Bandwidth Graph & Activity Feed"]
-        ConflictUI["Side-by-Side Conflict Resolution & Crypt Vault Wizard"]
-    end
+<p align="center">
+  <img src="./assets/readme/architecture.svg" width="100%" alt="Four-tier Strata architecture: Desktop Cockpit, Strata Core Daemon in Rust, rclone rcd JSON-RPC engine, and 70+ cloud providers" />
+</p>
 
-    subgraph Core["🦀 Strata Core Daemon (Tauri v2 / Rust)"]
-        Orchestrator["Sync & Mount Orchestrator"]
-        Watcher["Native Real-Time File Watcher (notify: inotify / Win32)"]
-        Keyring["OS Keyring Bridge (Linux SecretService / Windows CredMan)"]
-        Tray["Lightweight System Tray & File Manager Badges"]
-    end
+### OS Native Integration
 
-    subgraph Engine["⚙️ Storage & Crypto Layer (rclone rcd JSON-RPC)"]
-        VFS["VFS Mount Engine (FUSE3 / WinFsp)"]
-        Bisync["Real-Time Bisync / Mirror Engine"]
-        Crypt["Zero-Knowledge Encryption Layer (rclone crypt)"]
-    end
+| Subsystem | Linux (`Wayland` / `X11`) | Windows 10 / 11 |
+| :--- | :--- | :--- |
+| Virtual Filesystem | `FUSE3` (`fusermount3`, `~/Cloud/<Remote>`) | `WinFsp` (drive letters `Z:\`, `X:\`, or NTFS mount) |
+| Credential Vault | `SecretService` (`org.freedesktop.secrets`) | Windows Credential Manager / DPAPI |
+| Daemon RPC | Unix domain socket (`0600` permissions) | Authenticated loopback (`CREATE_NO_WINDOW`) |
+| File Watcher | `notify` over `inotify` | `notify` over `ReadDirectoryChangesW` |
+| WebView Runtime | WebKitGTK 4.1 (`libwebkit2gtk-4.1-dev`) | Microsoft Edge WebView2 |
 
-    subgraph Clouds["☁️ 70+ Cloud Providers"]
-        P1["Google Drive / OneDrive / Dropbox"]
-        P2["Proton Drive / Nextcloud / WebDAV"]
-        P3["AWS S3 / Backblaze B2 / Hetzner StorageBox / SFTP"]
-    end
+## Quickstart (Build From Source)
 
-    UI <==>|"Typed Tauri IPC Events"| Core
-    Orchestrator <==>|"Local JSON-RPC (Unix Socket / Loopback)"| Engine
-    Watcher -->|"Instant Debounced Delta Trigger"| Orchestrator
-    Engine <==>|"TLS / Encrypted Streams"| Clouds
+### Prerequisites
+
+- Node.js 22+ and npm
+- Rust 1.85+ (`rustup` stable toolchain)
+- `rclone` 1.68+
+- **Linux system packages:** `libwebkit2gtk-4.1-dev`, `libayatana-appindicator3-dev`, `librsvg2-dev`, `patchelf`, `libfuse3-dev`, `fuse3`
+- **Windows system packages:** Microsoft Edge WebView2 runtime and WinFsp (required for virtual drive mounts)
+
+### Run Locally
+
+```bash
+git clone https://github.com/SolidStateNetwork/Strata.git
+cd Strata
+npm ci
 ```
 
----
+Run the web cockpit UI preview in Vite:
 
-## 📊 Comparison Matrix
+```bash
+npm run dev
+```
 
-| Feature | **Strata** | **Insync** | **rclone (CLI)** | **Legacy rclone GUIs** |
-| :--- | :---: | :---: | :---: | :---: |
-| **License** | **Open Source (GPL-3.0)** | ❌ Proprietary (Paid per account) | ✅ Open Source (MIT) | ✅ Open Source |
-| **Supported Providers** | **70+ (via rclone)** | ❌ Only 3 (GDrive, OneDrive, Dropbox) | ✅ 70+ | ✅ 70+ |
-| **Modern UI / UX** | **✅ Linear / Raycast Style** | 🟡 Dated | ❌ CLI only | ❌ Outdated (Qt5/Web) |
-| **Virtual Drive (Stream Mount)** | **✅ Native (`Z:` / FUSE3)** | ❌ No | ✅ Via CLI flags | 🟡 Basic |
-| **Real-Time 2-Way & 1-Way Mirror** | **✅ Native OS File Watcher** | ✅ Yes | ❌ Manual / Cron | ❌ Manual / Cron |
-| **Hybrid Smart Pinning** | **✅ Mount + Folder Pinning** | ❌ No | ❌ Manual | ❌ No |
-| **1-Click Zero-Knowledge Encryption** | **✅ Built-in (`rclone crypt`)** | ❌ No | ✅ Manual CLI setup | ❌ Complex |
-| **Memory Footprint (Background)** | **~15–40 MB (Rust / Tauri v2)** | ~150–300 MB (Python/Qt) | ~20 MB | Varies |
+Or launch the full Tauri v2 desktop window:
 
----
+```bash
+npm run tauri dev
+```
 
-## 🗺️ Project Roadmap
+For contributor conventions, branch rules, and test gates, see [`CONTRIBUTING.md`](./CONTRIBUTING.md).
 
-- [x] **Phase 0: Architecture Foundation & AI-First Repository Governance**
-  - Comprehensive technical specifications (`architecture/00`–`04`), milestone roadmap, and automated pre-commit security guardrails.
-- [x] **Phase 1: Core Workspace & Modern UI Prototype**
-  - Tauri v2 (Rust + React/TypeScript + Tailwind CSS) monorepo setup, responsive workspace layout, 3-mode storage switcher, interactive folder tree, and live transfer drawer.
-- [ ] **Phase 2: Rclone Engine Bridge & Zero-Knowledge Onboarding**
-  - Managed `rclone rcd` JSON-RPC daemon in Rust, OS Keyring credential encryption, OAuth provider wizard, and 1-click `rclone crypt` vault setup.
-- [ ] **Phase 3: Virtual Drive (Lightweight Stream Mode)**
-  - Cross-platform mount orchestration (`FUSE3` on Linux, `WinFsp` drive letters & folders on Windows) with configurable VFS caching and live cache telemetry.
-- [ ] **Phase 4: Real-Time Mirroring & Hybrid Smart Pinning**
-  - Native OS file watcher (`notify`), debounced incremental sync (`Local ↔ Cloud`, `Local → Cloud`, `Cloud → Local`), per-folder offline pinning inside mounts, ignore rules (`.strataignore`), and visual conflict resolution.
-- [ ] **Phase 5: Desktop Integration & Cross-Platform Packaging (`v1.0`)**
-  - System tray quick-menu, native notifications, file manager status badges, and official installers for Linux (`.deb`, `.rpm`, `AppImage`, `Flatpak`) and Windows (`.msi`, `NSIS .exe`).
+## Comparison Matrix
 
----
+| Feature | Strata | Insync | rclone (CLI) | Legacy rclone GUIs |
+| :--- | :--- | :--- | :--- | :--- |
+| License | GPL-3.0-only | Proprietary (per account) | MIT | Open source |
+| Supported providers | 70+ via `rclone` | 3 (Google Drive, OneDrive, Dropbox) | 70+ | 70+ |
+| Interface | Tauri v2 desktop cockpit | Older Qt desktop UI | Terminal only | Older Qt5 / web UI |
+| Virtual drive mount | Yes (`FUSE3` / `WinFsp`) | No | Yes (CLI flags) | Basic |
+| Real-time 2-way and 1-way mirror | Yes (`notify` watcher) | Yes | Manual or cron | Manual or cron |
+| Hybrid smart pinning | Yes (mount + pinned folders) | No | Manual | No |
+| Guided `rclone crypt` setup | Yes (planned in Phase 2) | No | Manual CLI setup | Complex |
+| Background memory footprint (target) | 15 to 30 MiB (Rust / Tauri v2) | 150 to 300 MiB | ~20 MiB | Varies |
 
-## 📂 Repository Navigation
+## Roadmap
 
-- **Architecture & Engineering Specs:** [`architecture/`](./architecture/)
-  - [`00-product-vision.md`](./architecture/00-product-vision.md) – Core product philosophy & 3-layer storage model
-  - [`01-tech-stack-and-monorepo.md`](./architecture/01-tech-stack-and-monorepo.md) – Tauri v2, Rust backend, React/Tailwind UI & IPC design
-  - [`02-rclone-engine-and-vfs-architecture.md`](./architecture/02-rclone-engine-and-vfs-architecture.md) – `rclone rcd` daemon management, VFS cache, FUSE3 & WinFsp
-  - [`03-sync-and-mirror-modes.md`](./architecture/03-sync-and-mirror-modes.md) – Stream Mount, Full Offline Mirror, Hybrid Pinning & real-time file watcher
-  - [`04-security-and-zero-knowledge.md`](./architecture/04-security-and-zero-knowledge.md) – OS Keyring integration & `rclone crypt` zero-knowledge encryption
-- **Project Memory & Roadmap:** [`memory/`](./memory/)
-  - [`PROJECT_STATE.md`](./memory/PROJECT_STATE.md) – Live module status matrix
-  - [`MILESTONES.md`](./memory/MILESTONES.md) – Detailed phase-by-phase engineering checklist
-  - [`BLACKBOX.md`](./memory/BLACKBOX.md) – Chronological engineering log & Architecture Decision Records (ADRs)
-- **Developer & AI Governance:** [`AGENTS.md`](./AGENTS.md) & [`CONTRIBUTING.md`](./CONTRIBUTING.md)
+- [x] **Phase 0:** Repository foundation, multi-OS governance, `DESIGN.md` v2, `UX.md` v1, and Linux/Windows CI matrix.
+- [x] **Phase 1:** Core workspace UI (`Tauri v2` + `React 19` + `Tailwind CSS v4` + `coss ui`), dual-theme explorer cockpit, headless folder tree, route code-splitting, and multi-OS vector icon bundle.
+- [ ] **Phase 2:** Managed `rclone rcd` daemon bridge in Rust, OS keyring encryption, provider OAuth wizard, and 1-click `rclone crypt` vault setup.
+- [ ] **Phase 3:** Virtual drive stream mounts (`FUSE3` on Linux, `WinFsp` on Windows) with live VFS cache telemetry and purge controls.
+- [ ] **Phase 4:** Real-time mirroring (`notify` watcher), debounced incremental sync, per-folder hybrid smart pinning, `.strataignore` filtering, and side-by-side conflict resolution.
+- [ ] **Phase 5:** System tray flyout, native notifications, file manager badges, and packaged installers (`.deb`, `.rpm`, `AppImage`, `.msi`, `NSIS .exe`).
 
----
+## Documentation Map
 
-## 🤝 Contributing & License
+- **Architecture specifications:**
+  - [`architecture/00-product-vision.md`](./architecture/00-product-vision.md) (product scope and three-layer storage model)
+  - [`architecture/01-tech-stack-and-monorepo.md`](./architecture/01-tech-stack-and-monorepo.md) (Tauri v2, Rust, React 19, and IPC contract)
+  - [`architecture/02-rclone-engine-and-vfs-architecture.md`](./architecture/02-rclone-engine-and-vfs-architecture.md) (`rclone rcd`, VFS caching, FUSE3, and WinFsp)
+  - [`architecture/03-sync-and-mirror-modes.md`](./architecture/03-sync-and-mirror-modes.md) (Stream, Mirror, Hybrid Pinning, and file watcher)
+  - [`architecture/04-security-and-zero-knowledge.md`](./architecture/04-security-and-zero-knowledge.md) (OS keyring storage and `rclone crypt`)
+- **Design and UX specifications:** [`DESIGN.md`](./DESIGN.md) and [`UX.md`](./UX.md)
+- **Visual asset shotlist (0 credits spent):** [`assets/HIGGSFIELD_SHOTLIST.md`](./assets/HIGGSFIELD_SHOTLIST.md)
+- **Contributing and security:** [`CONTRIBUTING.md`](./CONTRIBUTING.md) and [`SECURITY.md`](./SECURITY.md)
 
-Contributions, feature discussions, and architecture feedback are welcome! Please read [`CONTRIBUTING.md`](./CONTRIBUTING.md) before submitting a pull request.
+## License
 
-**Strata** is free and open-source software licensed under the **[GNU General Public License v3.0 (GPL-3.0)](./LICENSE)**.  
-Copyright © 2026 **SolidStateNetwork** and Strata Contributors.
+Strata is free and open-source software licensed under the [GNU General Public License v3.0 only (`GPL-3.0-only`)](./LICENSE).
+
+Copyright (c) 2026 SolidStateNetwork and Strata Contributors.

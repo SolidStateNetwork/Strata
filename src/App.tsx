@@ -1,8 +1,9 @@
-import { useEffect } from "react";
+import { lazy, Suspense, useEffect } from "react";
 import { fetchSystemCapabilities } from "./lib/ipc";
 import { useGlobalShortcuts } from "./lib/useGlobalShortcuts";
 import { useStrataStore } from "./stores/useStrataStore";
 import { AppShell, useViewportWidth } from "./components/ux/AppShell";
+import { DataStateBoundary, DefaultSkeletonRows } from "./components/ux/DataStateBoundary";
 import { Header } from "./components/layout/Header";
 import { Sidebar } from "./components/layout/Sidebar";
 import { InspectorDrawer } from "./components/layout/InspectorDrawer";
@@ -11,9 +12,10 @@ import { CommandPalette } from "./components/overlays/CommandPalette";
 import { ConflictModal } from "./components/conflicts/ConflictModal";
 import { ToastRegion } from "./components/ui/ToastRegion";
 import ExplorerFilesRoute from "./routes/remotes/[remoteId]/files";
-import ActivityRoute from "./routes/activity";
-import OnboardingRoute from "./routes/onboarding";
-import SettingsRoute from "./routes/settings";
+
+const ActivityRoute = lazy(() => import("./routes/activity"));
+const OnboardingRoute = lazy(() => import("./routes/onboarding"));
+const SettingsRoute = lazy(() => import("./routes/settings"));
 
 export default function App() {
   const activeRoute = useStrataStore((s) => s.activeRoute);
@@ -67,14 +69,29 @@ export default function App() {
         onSidebarSheetOpenChange={setSidebarSheetOpen}
         layoutResetKey={layoutResetKey}
       >
-        {activeRoute === "activity" ? (
-          <ActivityRoute />
-        ) : activeRoute === "onboarding" ? (
-          <OnboardingRoute />
-        ) : activeRoute === "settings" ? (
-          <SettingsRoute />
-        ) : (
+        {activeRoute === "files" ? (
           <ExplorerFilesRoute remote={activeRemote} />
+        ) : (
+          <Suspense
+            fallback={
+              <div className="p-4">
+                <DataStateBoundary
+                  status="loading"
+                  skeleton={<DefaultSkeletonRows count={6} />}
+                >
+                  {null}
+                </DataStateBoundary>
+              </div>
+            }
+          >
+            {activeRoute === "activity" ? (
+              <ActivityRoute />
+            ) : activeRoute === "onboarding" ? (
+              <OnboardingRoute />
+            ) : (
+              <SettingsRoute />
+            )}
+          </Suspense>
         )}
       </AppShell>
 

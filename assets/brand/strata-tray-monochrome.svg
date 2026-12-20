@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" role="img" aria-labelledby="strata-tray-title">
+  <title id="strata-tray-title">Strata System Tray Glyph</title>
+  <path d="M12 3.2L20.5 7.4L12 11.6L3.5 7.4L12 3.2Z" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" />
+  <path d="M3.5 12L12 16.2L20.5 12" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" />
+  <path d="M3.5 16.6L12 20.8L20.5 16.6" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" />
+</svg>

@@ -1,26 +1,12 @@
 import { create } from "zustand";
-import {
-  ActivityLogEntry,
-  AppRoute,
-  CloudProvider,
-  CloudRemote,
-  ConflictItem,
-  MirrorDirection,
-  StorageMode,
-  SystemCapabilities,
-  TransferItem,
-  VfsCacheMode,
-} from "../lib/ipc";
+import { AppRoute } from "../lib/ipc";
 import {
   applyMotionMode,
   applyThemeMode,
-  MotionMode,
   readInitialMotionMode,
   readInitialThemeMode,
-  ThemeMode,
 } from "../lib/theme";
 import { buildRouteUrl, parseAppLocation } from "../lib/routing";
-import type { ToastMessage } from "../components/ui/ToastRegion";
 import {
   DEFAULT_IGNORE_PATTERNS,
   INITIAL_ACTIVITY_LOGS,
@@ -29,96 +15,29 @@ import {
   INITIAL_TRANSFERS,
 } from "./seedData";
 import {
-  applyModeToFolders,
-  clearConflictRecursive,
-  findFolderRecursive,
-  updateFolderRecursive,
-} from "./treeHelpers";
+  applyPauseToTransfers,
+  buildConflictLogEntry,
+  buildNewRemote,
+  clearConflictsInRemotes,
+  FileFilterMode,
+  findRemoteFolder,
+  formatBytes,
+  formatEta,
+  mapRemoteById,
+  pushUrl,
+  requeueFailedTransfers,
+  setFolderPinnedInRemotes,
+  setRemoteModeInList,
+  StrataState,
+  toActivityTab,
+  toFilterMode,
+  toggleFolderSyncInRemotes,
+} from "./remoteMutations";
 
-export type FileFilterMode = "all" | "pinned" | "encrypted" | "conflict";
+export type { FileFilterMode };
+export { formatBytes, formatEta };
 
-interface StrataState {
-  activeRoute: AppRoute;
-  previousRemoteId: string;
-  activeActivityTab: "queue" | "logs" | "conflicts";
-  fileFilter: FileFilterMode;
-  remotes: CloudRemote[];
-  selectedRemoteId: string;
-  selectedFolderId: string | null;
-  transfers: TransferItem[];
-  activityLogs: ActivityLogEntry[];
-  conflicts: ConflictItem[];
-  bandwidthHistory: number[];
-  transferHubExpanded: boolean;
-  transfersPaused: boolean;
-  conflictModalOpen: boolean;
-  activeConflictId: string | null;
-  commandPaletteOpen: boolean;
-  inspectorSheetOpen: boolean;
-  sidebarSheetOpen: boolean;
-  layoutResetKey: number;
-  searchQuery: string;
-  themeMode: ThemeMode;
-  motionMode: MotionMode;
-  defaultIgnorePatterns: string[];
-  vfsGlobalCachePath: string;
-  vfsGlobalQuotaGb: number;
-  toasts: ToastMessage[];
-  capabilities: SystemCapabilities | null;
-
-  navigate: (route: AppRoute, opts?: { remoteId?: string; tab?: "queue" | "logs" | "conflicts"; replace?: boolean }) => void;
-  syncFromLocation: () => void;
-  setActiveActivityTab: (tab: "queue" | "logs" | "conflicts") => void;
-  setFileFilter: (filter: FileFilterMode) => void;
-  selectRemote: (id: string) => void;
-  selectFolder: (id: string | null) => void;
-  setRemoteMode: (remoteId: string, mode: StorageMode) => void;
-  setMirrorDirection: (remoteId: string, direction: MirrorDirection) => void;
-  setSoftDeleteArchive: (remoteId: string, enabled: boolean) => void;
-  setVfsCacheMode: (remoteId: string, mode: VfsCacheMode) => void;
-  setVfsCacheLimitGb: (remoteId: string, limitGb: number) => void;
-  toggleZeroKnowledge: (remoteId: string) => void;
-  updateIgnorePatterns: (remoteId: string, patterns: string[]) => void;
-  updateGlobalSettings: (params: { vfsGlobalCachePath: string; vfsGlobalQuotaGb: number; defaultIgnorePatterns: string[] }) => void;
-  purgeVfsCache: (remoteId: string) => void;
-  purgeAllVfsCache: () => void;
-  disconnectRemote: (remoteId: string) => void;
-  toggleFolderSync: (remoteId: string, folderId: string) => void;
-  toggleFolderPin: (remoteId: string, folderId: string, withUndo?: boolean) => void;
-  setTransferHubExpanded: (expanded: boolean) => void;
-  toggleAllTransfersPaused: () => void;
-  retryFailedTransfers: () => void;
-  setCommandPaletteOpen: (open: boolean) => void;
-  setInspectorSheetOpen: (open: boolean) => void;
-  setSidebarSheetOpen: (open: boolean) => void;
-  resetSplitLayout: () => void;
-  setConflictModalOpen: (open: boolean, conflictId?: string | null) => void;
-  setSearchQuery: (query: string) => void;
-  setThemeMode: (mode: ThemeMode) => void;
-  setMotionMode: (mode: MotionMode) => void;
-  setCapabilities: (caps: SystemCapabilities) => void;
-  pushToast: (toast: Omit<ToastMessage, "id">) => void;
-  dismissToast: (id: string) => void;
-  resolveConflict: (conflictId: string, resolution: "keep_local" | "keep_remote" | "keep_both") => void;
-  addRemote: (params: { name: string; provider: CloudProvider; accountLabel: string; mode: StorageMode; zeroKnowledgeEncrypted: boolean }) => void;
-}
-
-function pushUrl(url: string, replace = false) {
-  if (typeof window === "undefined") return;
-  if (replace) {
-    window.history.replaceState({}, "", url);
-  } else if (window.location.pathname + window.location.search !== url) {
-    window.history.pushState({}, "", url);
-  }
-}
-
-function toFilterMode(val: string): FileFilterMode {
-  return val === "pinned" || val === "encrypted" || val === "conflict" ? val : "all";
-}
-
-function toActivityTab(val: string): "queue" | "logs" | "conflicts" {
-  return val === "logs" || val === "conflicts" ? val : "queue";
-}
+const currentSearch = () => (typeof window !== "undefined" ? window.location.search : "");
 
 const initialParsed =
   typeof window !== "undefined"
@@ -162,14 +81,16 @@ export const useStrataStore = create<StrataState>((set, get) => ({
     const nextRemoteId = opts?.remoteId ?? state.selectedRemoteId;
     const nextTab = opts?.tab ?? state.activeActivityTab;
     const targetRemote = state.remotes.find((r) => r.id === nextRemoteId);
-    const url = buildRouteUrl(route, {
-      remoteId: nextRemoteId,
-      query: state.searchQuery,
-      filter: state.fileFilter,
-      tab: nextTab,
-      preserveSearch: typeof window !== "undefined" ? window.location.search : "",
-    });
-    pushUrl(url, opts?.replace);
+    pushUrl(
+      buildRouteUrl(route, {
+        remoteId: nextRemoteId,
+        query: state.searchQuery,
+        filter: state.fileFilter,
+        tab: nextTab,
+        preserveSearch: currentSearch(),
+      }),
+      opts?.replace,
+    );
     set({
       activeRoute: route,
       previousRemoteId: route === "files" ? nextRemoteId : state.selectedRemoteId,
@@ -198,7 +119,7 @@ export const useStrataStore = create<StrataState>((set, get) => ({
   },
 
   setActiveActivityTab: (tab) => {
-    pushUrl(buildRouteUrl("activity", { tab, preserveSearch: typeof window !== "undefined" ? window.location.search : "" }), true);
+    pushUrl(buildRouteUrl("activity", { tab, preserveSearch: currentSearch() }), true);
     set({ activeActivityTab: tab });
   },
 
@@ -209,7 +130,7 @@ export const useStrataStore = create<StrataState>((set, get) => ({
         remoteId: state.selectedRemoteId,
         query: state.searchQuery,
         filter: fileFilter,
-        preserveSearch: typeof window !== "undefined" ? window.location.search : "",
+        preserveSearch: currentSearch(),
       }),
       true,
     );
@@ -220,39 +141,36 @@ export const useStrataStore = create<StrataState>((set, get) => ({
   selectFolder: (id) => set({ selectedFolderId: id }),
 
   setRemoteMode: (remoteId, mode) =>
-    set((state) => ({
-      remotes: state.remotes.map((r) =>
-        r.id === remoteId ? { ...r, mode, rootFolders: applyModeToFolders(r.rootFolders, mode) } : r,
-      ),
-    })),
+    set((state) => ({ remotes: setRemoteModeInList(state.remotes, remoteId, mode) })),
 
   setMirrorDirection: (remoteId, mirrorDirection) =>
-    set((state) => ({ remotes: state.remotes.map((r) => (r.id === remoteId ? { ...r, mirrorDirection } : r)) })),
+    set((state) => ({ remotes: mapRemoteById(state.remotes, remoteId, (r) => ({ ...r, mirrorDirection })) })),
 
   setSoftDeleteArchive: (remoteId, softDeleteArchive) =>
-    set((state) => ({ remotes: state.remotes.map((r) => (r.id === remoteId ? { ...r, softDeleteArchive } : r)) })),
+    set((state) => ({ remotes: mapRemoteById(state.remotes, remoteId, (r) => ({ ...r, softDeleteArchive })) })),
 
   setVfsCacheMode: (remoteId, vfsCacheMode) =>
-    set((state) => ({ remotes: state.remotes.map((r) => (r.id === remoteId ? { ...r, vfsCacheMode } : r)) })),
+    set((state) => ({ remotes: mapRemoteById(state.remotes, remoteId, (r) => ({ ...r, vfsCacheMode })) })),
 
   setVfsCacheLimitGb: (remoteId, vfsCacheLimitGb) =>
-    set((state) => ({ remotes: state.remotes.map((r) => (r.id === remoteId ? { ...r, vfsCacheLimitGb } : r)) })),
+    set((state) => ({ remotes: mapRemoteById(state.remotes, remoteId, (r) => ({ ...r, vfsCacheLimitGb })) })),
 
   toggleZeroKnowledge: (remoteId) =>
     set((state) => ({
-      remotes: state.remotes.map((r) =>
-        r.id === remoteId ? { ...r, zeroKnowledgeEncrypted: !r.zeroKnowledgeEncrypted } : r,
-      ),
+      remotes: mapRemoteById(state.remotes, remoteId, (r) => ({
+        ...r,
+        zeroKnowledgeEncrypted: !r.zeroKnowledgeEncrypted,
+      })),
     })),
 
   updateIgnorePatterns: (remoteId, ignorePatterns) =>
-    set((state) => ({ remotes: state.remotes.map((r) => (r.id === remoteId ? { ...r, ignorePatterns } : r)) })),
+    set((state) => ({ remotes: mapRemoteById(state.remotes, remoteId, (r) => ({ ...r, ignorePatterns })) })),
 
   updateGlobalSettings: ({ vfsGlobalCachePath, vfsGlobalQuotaGb, defaultIgnorePatterns }) =>
     set({ vfsGlobalCachePath, vfsGlobalQuotaGb, defaultIgnorePatterns }),
 
   purgeVfsCache: (remoteId) =>
-    set((state) => ({ remotes: state.remotes.map((r) => (r.id === remoteId ? { ...r, vfsCacheUsedGb: 0 } : r)) })),
+    set((state) => ({ remotes: mapRemoteById(state.remotes, remoteId, (r) => ({ ...r, vfsCacheUsedGb: 0 })) })),
 
   purgeAllVfsCache: () =>
     set((state) => ({ remotes: state.remotes.map((r) => ({ ...r, vfsCacheUsedGb: 0 })) })),
@@ -273,44 +191,19 @@ export const useStrataStore = create<StrataState>((set, get) => ({
     }),
 
   toggleFolderSync: (remoteId, folderId) =>
-    set((state) => ({
-      remotes: state.remotes.map((r) =>
-        r.id === remoteId
-          ? {
-              ...r,
-              rootFolders: updateFolderRecursive(r.rootFolders, folderId, (node) => ({
-                ...node,
-                selectedForSync: !node.selectedForSync,
-              })),
-            }
-          : r,
-      ),
-    })),
+    set((state) => ({ remotes: toggleFolderSyncInRemotes(state.remotes, remoteId, folderId) })),
 
   toggleFolderPin: (remoteId, folderId, withUndo = false) => {
-    const state = get();
-    const remote = state.remotes.find((r) => r.id === remoteId);
-    const folder = remote ? findFolderRecursive(remote.rootFolders, folderId) : null;
+    const folder = findRemoteFolder(get().remotes, remoteId, folderId);
     if (!folder) return;
-    const wasPinned = folder.pinnedOffline;
+    const nextPinned = !folder.pinnedOffline;
     set((prev) => ({
-      remotes: prev.remotes.map((r) =>
-        r.id === remoteId
-          ? {
-              ...r,
-              rootFolders: updateFolderRecursive(r.rootFolders, folderId, (node) => ({
-                ...node,
-                pinnedOffline: !wasPinned,
-                syncState: !wasPinned ? "synced" : "streaming",
-              })),
-            }
-          : r,
-      ),
+      remotes: setFolderPinnedInRemotes(prev.remotes, remoteId, folderId, nextPinned),
     }));
     if (withUndo) {
       get().pushToast({
         tone: "info",
-        message: !wasPinned
+        message: nextPinned
           ? `Pinned ${folder.name} for offline access.`
           : `Unpinned ${folder.name} to cloud-only streaming.`,
         undoLabel: "Undo",
@@ -326,22 +219,12 @@ export const useStrataStore = create<StrataState>((set, get) => ({
       const nextPaused = !state.transfersPaused;
       return {
         transfersPaused: nextPaused,
-        transfers: state.transfers.map((t) =>
-          t.status === "active" && nextPaused
-            ? { ...t, status: "paused" }
-            : t.status === "paused" && !nextPaused
-              ? { ...t, status: "active" }
-              : t,
-        ),
+        transfers: applyPauseToTransfers(state.transfers, nextPaused),
       };
     }),
 
   retryFailedTransfers: () =>
-    set((state) => ({
-      transfers: state.transfers.map((t) =>
-        t.status === "failed" ? { ...t, status: "queued", speedBytesPerSec: null, etaSeconds: null } : t,
-      ),
-    })),
+    set((state) => ({ transfers: requeueFailedTransfers(state.transfers) })),
 
   setCommandPaletteOpen: (commandPaletteOpen) => set({ commandPaletteOpen }),
   setInspectorSheetOpen: (inspectorSheetOpen) => set({ inspectorSheetOpen }),
@@ -362,7 +245,7 @@ export const useStrataStore = create<StrataState>((set, get) => ({
           remoteId: state.selectedRemoteId,
           query: searchQuery,
           filter: state.fileFilter,
-          preserveSearch: typeof window !== "undefined" ? window.location.search : "",
+          preserveSearch: currentSearch(),
         }),
         true,
       );
@@ -398,91 +281,22 @@ export const useStrataStore = create<StrataState>((set, get) => ({
       conflicts: state.conflicts.filter((c) => c.id !== conflictId),
       conflictModalOpen: false,
       activeConflictId: null,
-      remotes: state.remotes.map((r) => ({ ...r, rootFolders: clearConflictRecursive(r.rootFolders) })),
+      remotes: clearConflictsInRemotes(state.remotes),
       activityLogs: [
-        {
-          id: `log-${Date.now()}`,
-          timestampIso: new Date().toISOString().slice(0, 19).replace("T", " "),
-          level: "info",
-          remoteId: state.selectedRemoteId,
-          message: `Resolved conflict ${conflictId} via ${resolution}`,
-        },
+        buildConflictLogEntry(state.selectedRemoteId, conflictId, resolution),
         ...state.activityLogs,
       ],
     })),
 
-  addRemote: ({ name, provider, accountLabel, mode, zeroKnowledgeEncrypted }) => {
-    const id = `${provider}-${Date.now()}`;
-    const isWin = typeof navigator !== "undefined" && navigator.platform.toLowerCase().includes("win");
-    const slug = name.replace(/\s+/g, "");
-    const newRemote: CloudRemote = {
-      id,
-      name,
-      provider,
-      accountLabel,
-      mode,
-      mountTarget: isWin ? "Z:\\" : `~/Cloud/${slug}`,
-      localMirrorPath: isWin ? `C:\\Strata\\${slug}` : `~/Strata/${slug}`,
-      mirrorDirection: "bidirectional",
-      softDeleteArchive: true,
-      vfsCacheMode: "full",
-      vfsCacheLimitGb: 20,
-      vfsCacheUsedGb: 0,
-      zeroKnowledgeEncrypted,
-      usedBytes: 12_000_000_000,
-      totalBytes: 1_000_000_000_000,
-      status: mode === "stream" ? "mounted" : "online",
-      ignorePatterns: [...get().defaultIgnorePatterns],
-      rootFolders: [
-        {
-          id: `${id}-root-1`,
-          name: "Documents",
-          path: "/Documents",
-          sizeBytes: 4_000_000_000,
-          selectedForSync: true,
-          pinnedOffline: mode !== "stream",
-          encrypted: zeroKnowledgeEncrypted,
-          syncState: mode === "stream" ? "streaming" : "synced",
-        },
-        {
-          id: `${id}-root-2`,
-          name: "Media_Archive",
-          path: "/Media_Archive",
-          sizeBytes: 8_000_000_000,
-          selectedForSync: true,
-          pinnedOffline: mode === "mirror",
-          encrypted: zeroKnowledgeEncrypted,
-          syncState: mode === "mirror" ? "synced" : "streaming",
-        },
-      ],
-    };
-    pushUrl(buildRouteUrl("files", { remoteId: id }), false);
+  addRemote: (params) => {
+    const newRemote = buildNewRemote(params, get().defaultIgnorePatterns);
+    pushUrl(buildRouteUrl("files", { remoteId: newRemote.id }), false);
     set((state) => ({
       remotes: [...state.remotes, newRemote],
-      selectedRemoteId: id,
-      previousRemoteId: id,
+      selectedRemoteId: newRemote.id,
+      previousRemoteId: newRemote.id,
       selectedFolderId: newRemote.rootFolders[0].id,
       activeRoute: "files",
     }));
   },
 }));
-
-/**
- * Formats byte counts in binary IEC units (base 1024, 1 decimal place).
- * Returns ASCII hyphen "-" for null/unknown values per DESIGN.md Section 7.
- */
-export function formatBytes(bytes: number | null | undefined): string {
-  if (bytes === null || bytes === undefined || Number.isNaN(bytes)) return "-";
-  if (bytes === 0) return "0 B";
-  const units = ["B", "KiB", "MiB", "GiB", "TiB"];
-  const idx = Math.min(Math.floor(Math.log(bytes) / Math.log(1024)), units.length - 1);
-  const val = bytes / Math.pow(1024, idx);
-  return idx === 0 ? `${Math.round(val)} B` : `${val.toFixed(1)} ${units[idx]}`;
-}
-
-export function formatEta(seconds: number | null | undefined): string {
-  if (seconds === null || seconds === undefined || seconds < 0) return "-";
-  const mins = Math.floor(seconds / 60);
-  const secs = Math.floor(seconds % 60);
-  return `${String(mins).padStart(2, "0")}:${String(secs).padStart(2, "0")}`;
-}
