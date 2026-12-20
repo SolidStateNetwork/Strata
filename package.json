@@ -12,9 +12,10 @@
     "lint": "tsc --noEmit",
     "verify:lexicon": "node .agents/scripts/verify-lexicon-completeness.mjs",
     "verify:skills": "node .agents/scripts/verify-skills-lock.mjs",
-    "verify:all": "npm run verify:lexicon && npm run verify:skills && npm run typecheck && npm run build",
+    "verify:ux": "node .agents/skills/ux-md-generator/scripts/validate-ux.mjs UX.md --strict --check-code",
+    "verify:all": "npm run verify:lexicon && npm run verify:skills && npm run verify:ux && npm run typecheck && npm run build",
     "doctor": "node scripts/init-project.mjs --doctor",
-    "test": "npm run verify:lexicon && npm run verify:skills",
+    "test": "npm run verify:lexicon && npm run verify:skills && npm run verify:ux",
     "preview": "vite preview",
     "tauri": "tauri"
   },

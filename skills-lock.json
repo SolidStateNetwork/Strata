@@ -1,4 +1,80 @@
 {
   "version": 1,
-  "skills": {}
+  "skills": {
+    "agentic-actions-auditor": {
+      "sha256": "8aba8dbb89ad8bc6cfc628077729807d8a89cf1cf589796a19224e6c9f40e71c"
+    },
+    "antislop": {
+      "sha256": "cfa32606d7464f8445314d11191873ddd90aaf4e7f5f23dc3c713b16f6435b00"
+    },
+    "antislop-code": {
+      "sha256": "963bab1f42bb1a74fd532dd910621b3f3aca3f32fa4728dbef20d61f4504a347"
+    },
+    "antislop-copywriting": {
+      "sha256": "b15d55f5546a063ef33e17af3bfc351503998a097d9c8d214e1e4d0c28683f33"
+    },
+    "antislop-human": {
+      "sha256": "03bd7f09912c8d642e26e175938cbda03fdcdec062299715a4a7622ce515bc19"
+    },
+    "antislop-layoutmobile": {
+      "sha256": "5f40072fd48580e6a0365a5eb42df1795d819e3e9e189af31e1a2430d0b91f91"
+    },
+    "antislop-pixel": {
+      "sha256": "7150053d908e77cc1cb3530cbd38098cdf23c2d5d3b620bd75dfc0fe16c1aa0c"
+    },
+    "antislop-ui": {
+      "sha256": "b13234232fbb5ad66a360a3b6784a70fc6792933a44a034744d6c39961eca436"
+    },
+    "beautify-github-readme": {
+      "sha256": "18acadb59e03d64ae0468a3529c1213a904a2450bf927ba3ff20aa19a869b3ee"
+    },
+    "design-md": {
+      "sha256": "8fc4983293df49f1073a28653a0aab5de927c6f57f7edbceb230c66a321e09ee"
+    },
+    "differential-review": {
+      "sha256": "898946c07b8ca647a8abbb29b7cf8dfaeb0e4a06dab26b3efc301111c461a80c"
+    },
+    "git-ship": {
+      "sha256": "cc30613a4ddb7667d985f2cb815d76745c758f0031ac4272f2720879af5d61b8"
+    },
+    "higgsfield-desktop-assets": {
+      "sha256": "14b3303219aa12dfe5a5fdeeb18d1be1fdd5cbae63d88c4cac81c5ac9687aec4"
+    },
+    "oil-dev": {
+      "sha256": "284d376174a44284e46913af95698e5c14e8d4a9673fa20293121046705bb010"
+    },
+    "oil-motion-effect": {
+      "sha256": "8457c119c2f79c4bc262a01ed65e33ef63bee0320478616214cafba46ee7b223"
+    },
+    "oil-visual-audit": {
+      "sha256": "0009be74ea29b3bbd00d034f254cad44149c39619b68fa1eb027a7a46f200e3e"
+    },
+    "property-based-testing": {
+      "sha256": "36b11d61ff3cac1dc95f910240508756e6af1fe9e24d86b3b91e7d07b5f051da"
+    },
+    "sharp-edges": {
+      "sha256": "cf6c6bb562db8e72cbc923d6dad17db95e76dfcd50056eabe1258a050f8adc1b"
+    },
+    "strata-rclone-security": {
+      "sha256": "25ce21f39be80a649e3ccd5a4dc7857ac35221de2b9d245d1affaf0bbc844c30"
+    },
+    "strata-tauri-multi-os": {
+      "sha256": "cc4728d20de7e9849ff12a21d7f70fc52bc2c2e79872a92a69a21b6261b644e6"
+    },
+    "supply-chain-risk-auditor": {
+      "sha256": "f5bcb7017c3c40285c5cdc99bf7094dbb436e5f91f70e9ae97fb40d25357e753"
+    },
+    "systematic-debugging": {
+      "sha256": "bf699219e56ca279e9855da19fa5fbf2818c45f9ff9e44da5d481f34e93f5544"
+    },
+    "ux-md-generator": {
+      "sha256": "4862f1f33d56a1dc3917bedd2d4635f7ca11621cab1b07e7a1a491d5868481ea"
+    },
+    "vercel-react-best-practices": {
+      "sha256": "d1c252204056d2caaf71123ce6fc22c5b4713abe8527cc2a19ef5e1aef0b241a"
+    },
+    "verification-before-completion": {
+      "sha256": "1ac337f94902fb2097e35e32cb9661aee939af0093b6f8ba6aaaca671a128183"
+    }
+  }
 }

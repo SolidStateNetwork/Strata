@@ -41,6 +41,9 @@ const REQUIRED_FILES = [
   "architecture/04-security-and-zero-knowledge.md",
   "playbooks/01-feature-development-sop.md",
   "playbooks/02-cross-platform-release-sop.md",
+  "DESIGN.md",
+  "UX.md",
+  "assets/manifest.json",
   "src-tauri/Cargo.toml",
   "src-tauri/tauri.conf.json",
   "src-tauri/capabilities/default.json",
@@ -132,6 +135,36 @@ function countLines(text) {
   return trimmed.split("\n").length;
 }
 
+function validateDesignAndManifest(errors) {
+  const designPath = path.join(ROOT, "DESIGN.md");
+  if (fs.existsSync(designPath)) {
+    const dText = fs.readFileSync(designPath, "utf8");
+    if (!dText.includes("Format: v2")) errors.push("DESIGN.md must declare 'Format: v2' in header");
+    for (const h of ["## 0.", "## 2.5.", "## 6.5.", "## 13.", "## 17."]) {
+      if (!dText.includes(h)) errors.push(`DESIGN.md missing required section heading: ${h}`);
+    }
+  }
+  const manifestPath = path.join(ROOT, "assets/manifest.json");
+  if (fs.existsSync(manifestPath)) {
+    try {
+      const m = JSON.parse(fs.readFileSync(manifestPath, "utf8"));
+      if (typeof m?.project !== "string" || !m.project.trim()) errors.push("assets/manifest.json project must be non-empty");
+      if (typeof m?.provider !== "string" || !m.provider.trim()) errors.push("assets/manifest.json provider must be non-empty");
+      if (!Array.isArray(m?.assets)) errors.push("assets/manifest.json assets must be an array");
+      if (typeof m?.totalCreditsSpent !== "number" || m.totalCreditsSpent < 0) {
+        errors.push("assets/manifest.json totalCreditsSpent must be a number >= 0");
+      } else if (Array.isArray(m?.assets)) {
+        const sum = m.assets.reduce((acc, a) => acc + (typeof a?.credits === "number" ? a.credits : 0), 0);
+        if (Math.abs(sum - m.totalCreditsSpent) > 1e-6) {
+          errors.push(`assets/manifest.json totalCreditsSpent (${m.totalCreditsSpent}) != sum (${sum})`);
+        }
+      }
+    } catch (err) {
+      errors.push(`Invalid JSON in assets/manifest.json: ${err.message}`);
+    }
+  }
+}
+
 function main() {
   const errors = [];
 
@@ -158,6 +191,8 @@ function main() {
       errors.push(`memory/BLACKBOX.md exceeds 650 lines (${bbLines} lines)`);
     }
   }
+
+  validateDesignAndManifest(errors);
 
   const tauriConfPath = path.join(ROOT, "src-tauri/tauri.conf.json");
   if (fs.existsSync(tauriConfPath)) {

@@ -14,7 +14,7 @@
 | **Target Platforms** | **Linux** (Wayland / X11) & **Windows** (Windows 10 / 11) |
 | **License** | **GNU General Public License v3.0 (GPL-3.0)** |
 | **Tech Stack** | **Tauri v2 (Rust)** + **React 19 / TypeScript / Tailwind CSS** + **`rclone rcd` Engine** |
-| **Current Phase** | 🟢 **Phase 1 Completed** $\rightarrow$ Ready for **Phase 2 (Rclone Engine Bridge, OS Keyring & Provider Onboarding)** |
+| **Current Phase** | 🟢 **Phase 0 & 1 Completed** -> Ready for **Phase C (Tailwind v4 / UI Rewrite) & Phase 2 (Rclone Engine Bridge, OS Keyring & Provider Onboarding)** |
 
 ---
 
@@ -22,7 +22,7 @@
 
 | Module ID | Component | Path / Scope | Description | Status |
 | :--- | :--- | :--- | :--- | :---: |
-| **`ARCH-LEXICON`** | **Architecture & AI Lexicon** | `architecture/`, `memory/`, `.agents/`, `AGENTS.md` | Multi-OS Governance v2, scoped rules, clean-room Node.js `.mjs` gates, Tauri CSP hardening & Linux/Windows CI matrix | 🟢 `READY` |
+| **`ARCH-LEXICON`** | **Architecture & AI Lexicon** | `architecture/`, `memory/`, `.agents/`, `DESIGN.md`, `UX.md`, `AGENTS.md` | Multi-OS Governance v2, `DESIGN.md` v2, `UX.md` v1, `25` Merkle-pinned skills, `assets/manifest.json`, clean-room Node.js `.mjs` gates, Tauri CSP hardening & Node 24 Linux/Windows CI matrix | 🟢 `READY` |
 | **`UI-SHELL`** | **Modern Desktop Cockpit** | `src/components/layout/` | 3-column layout, dark theme, sidebar, storage usage bars & policy inspector drawer | 🟢 `READY` |
 | **`UI-EXPLORER`** | **Visual Folder Tree & 3-Mode Switch** | `src/components/explorer/`, `modes/` | Selective sync tree, mode switcher (`Stream` \| `Hybrid Pin` \| `Full Mirror`), status badges | 🟢 `READY` |
 | **`CORE-RCD`** | **Rclone RC Daemon Controller** | `src-tauri/src/engine/` | Persistent `rclone rcd` JSON-RPC client (Unix socket / authenticated loopback) | ⚪ `PLANNED (M2)` |
