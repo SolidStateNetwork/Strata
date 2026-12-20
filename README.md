@@ -122,7 +122,7 @@ For contributor conventions, branch rules, and test gates, see [`CONTRIBUTING.md
   - [`architecture/03-sync-and-mirror-modes.md`](./architecture/03-sync-and-mirror-modes.md) (Stream, Mirror, Hybrid Pinning, and file watcher)
   - [`architecture/04-security-and-zero-knowledge.md`](./architecture/04-security-and-zero-knowledge.md) (OS keyring storage and `rclone crypt`)
 - **Design and UX specifications:** [`DESIGN.md`](./DESIGN.md) and [`UX.md`](./UX.md)
-- **Visual asset shotlist (0 credits spent):** [`assets/HIGGSFIELD_SHOTLIST.md`](./assets/HIGGSFIELD_SHOTLIST.md)
+- **Visual asset shotlist (2.5 credits spent):** [`assets/HIGGSFIELD_SHOTLIST.md`](./assets/HIGGSFIELD_SHOTLIST.md)
 - **Contributing and security:** [`CONTRIBUTING.md`](./CONTRIBUTING.md) and [`SECURITY.md`](./SECURITY.md)
 
 ## License

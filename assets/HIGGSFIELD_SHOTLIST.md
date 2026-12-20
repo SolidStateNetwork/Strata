@@ -1,7 +1,7 @@
 # Higgsfield & Nano Banana 3 Production Shotlist
 
-> **Status:** `APPROVED BY PROJECT LEAD` (2026-12-20 — 52 Credits Concept Pass Budget Authorized; Pending Local CLI/MCP Execution)
-> **Total Credits Spent To Date:** `0` (`assets/manifest.json` -> `totalCreditsSpent: 0`)
+> **Status:** `EXECUTED` (2026-12-20 — 5/5 Concept Assets Generated via Higgsfield MCP `nano_banana_3`; `2.5` / `52` Credits Spent)
+> **Total Credits Spent To Date:** `2.5` (`assets/manifest.json` -> `totalCreditsSpent: 2.5`)
 > **Governance:** Follow `.agents/skills/higgsfield-desktop-assets/SKILL.md` strictly. Do not exceed the authorized `52`-credit concept pass budget without fresh written approval from the project lead.
 
 ## 1. Visual Brand Anchor (`DESIGN.md` v2)
@@ -88,3 +88,16 @@ Connect your MCP-compatible workstation client to `https://mcp.higgsfield.ai/mcp
    ```
 5. Record every generation, background-removal pass, edit, and upscale (including discarded attempts) in `assets/manifest.json` and update `totalCreditsSpent` to match the exact sum of `assets[].credits`.
 6. Run `npm run verify:lexicon` and `npm run ui:verify` to verify `totalCreditsSpent` parity, clean-room rules, and rendered contrast.
+
+## 5. Execution Summary (2026-12-20)
+
+- **Provider & Model:** Higgsfield MCP `nano_banana_3` (`1K`, `output_format: png`, `background: transparent`, `use_case: info_ui`)
+- **Credits Spent:** `2.5` / `52` authorized (`5 x 0.5` credits; `0` background removals, `0` retries, `0` upscales; `49.5` credits unspent)
+- **Alpha Transparency:** All 5 raw PNG outputs passed native corner alpha verification (`corner_alpha_mean`: `0.00` to `1.08`, zero-alpha pixel share: `56.7%` to `67.5%`) and rendered cleanly on both `#FAFAFA` (Paper Light) and `#0C0D0F` (Obsidian Dark).
+- **WebP Optimization (`cwebp -q 90 -alpha_q 100 -m 6 -sharp_yuv`):**
+  - `assets/source/app-icon-tactile-master.png` (`1024x1024`, PNG, `1696.9 KB`, `0.5` cr)
+  - `assets/onboarding/mode-stream-drive.webp` (`1152x864`, WebP, `122.9 KB`, `0.5` cr)
+  - `assets/onboarding/mode-hybrid-pin.webp` (`1152x864`, WebP, `57.4 KB`, `0.5` cr)
+  - `assets/onboarding/mode-mirror-local.webp` (`1152x864`, WebP, `60.3 KB`, `0.5` cr)
+  - `assets/onboarding/vault-crypt-shield.webp` (`1024x1024`, WebP, `65.0 KB`, `0.5` cr)
+- **Icon Bundle Decision (Step 4):** Keep deterministic `assets/brand/strata-icon.svg` as the compiled multi-OS Tauri bundle icon (`src-tauri/icons/`) for crisp `16px` to `32px` legibility against dark `#0C0D0F` OS taskbars and 1:1 parity with `StrataMark` and `assets/readme/hero.svg`. Retain `assets/source/app-icon-tactile-master.png` as the lossless high-resolution tactile raster master.
