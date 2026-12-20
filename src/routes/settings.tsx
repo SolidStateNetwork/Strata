@@ -1,6 +1,12 @@
 import { useMemo, useState } from "react";
 import { ShieldCheck, Trash2 } from "lucide-react";
-import { fetchSystemCapabilities } from "../lib/ipc";
+import {
+  fetchEngineStatus,
+  fetchSystemCapabilities,
+  maskEndpointForDisplay,
+  normalizeStrataError,
+  startRcloneEngine,
+} from "../lib/ipc";
 import { MotionMode, ThemeMode } from "../lib/theme";
 import { useStrataStore } from "../stores/useStrataStore";
 import { PageHeader } from "../components/ux/PageHeader";
@@ -29,6 +35,8 @@ export default function SettingsRoute() {
   const setMotionMode = useStrataStore((s) => s.setMotionMode);
   const capabilities = useStrataStore((s) => s.capabilities);
   const setCapabilities = useStrataStore((s) => s.setCapabilities);
+  const engineStatus = useStrataStore((s) => s.engineStatus);
+  const setEngineStatus = useStrataStore((s) => s.setEngineStatus);
   const storedCachePath = useStrataStore((s) => s.vfsGlobalCachePath);
   const storedQuotaGb = useStrataStore((s) => s.vfsGlobalQuotaGb);
   const storedIgnore = useStrataStore((s) => s.defaultIgnorePatterns);
@@ -74,10 +82,29 @@ export default function SettingsRoute() {
   const handleRunDoctor = async () => {
     const caps = await fetchSystemCapabilities();
     setCapabilities(caps);
-    pushToast({
-      tone: caps.rcloneAvailable && caps.mountDriverReady ? "success" : "warning",
-      message: `Diagnostics complete: ${caps.mountDriverName}`,
-    });
+    try {
+      const nextStatus = await startRcloneEngine();
+      setEngineStatus(nextStatus);
+      const healthy =
+        nextStatus.state === "running" && caps.rcloneAvailable && caps.mountDriverReady;
+      pushToast({
+        tone: healthy ? "success" : "warning",
+        message: nextStatus.lastError
+          ? `Engine ${nextStatus.state}: ${nextStatus.lastError.code}`
+          : `Diagnostics complete: ${caps.mountDriverName}`,
+      });
+    } catch (err) {
+      const strataErr = normalizeStrataError(err);
+      try {
+        setEngineStatus(await fetchEngineStatus());
+      } catch {
+        // Keep previous status if follow-up status read fails
+      }
+      pushToast({
+        tone: "warning",
+        message: `Engine error (${strataErr.code}): ${strataErr.message}`,
+      });
+    }
   };
 
   return (
@@ -244,15 +271,49 @@ export default function SettingsRoute() {
                 </div>
               </div>
               <div className="flex items-center justify-between gap-3 px-4 py-2.5 text-[12.5px]">
-                <span className="text-ink-muted">RPC Transport</span>
-                <span className="font-mono text-[12px] text-ink-strong">
+                <span className="shrink-0 text-ink-muted">rclone rcd Engine</span>
+                <div className="flex min-w-0 items-center gap-2">
+                  <span
+                    className="min-w-0 truncate font-mono text-[12px] text-ink-strong"
+                    title={maskEndpointForDisplay(engineStatus?.rcEndpoint ?? capabilities.rcEndpointType)}
+                  >
+                    {maskEndpointForDisplay(engineStatus?.rcEndpoint ?? capabilities.rcEndpointType)}
+                  </span>
+                  <Badge
+                    tone={
+                      engineStatus?.state === "running"
+                        ? "success"
+                        : engineStatus?.state === "degraded" || !capabilities.rcloneAvailable
+                          ? "danger"
+                          : "success"
+                    }
+                  >
+                    {engineStatus?.state === "running"
+                      ? "RUNNING"
+                      : engineStatus?.state === "degraded" || !capabilities.rcloneAvailable
+                        ? "DEGRADED"
+                        : "READY"}
+                  </Badge>
+                </div>
+              </div>
+              {engineStatus?.lastError ? (
+                <div className="flex flex-wrap items-center justify-between gap-2 bg-recessed px-4 py-2.5 text-[12px]">
+                  <span className="min-w-0 flex-1 text-ink-default">
+                    {engineStatus.lastError.remediation}
+                  </span>
+                  <Badge tone="warning">{engineStatus.lastError.code}</Badge>
+                </div>
+              ) : null}
+              <div className="flex items-center justify-between gap-3 px-4 py-2.5 text-[12.5px]">
+                <span className="shrink-0 text-ink-muted">RPC Transport</span>
+                <span className="min-w-0 truncate font-mono text-[12px] text-ink-strong">
                   {capabilities.rcEndpointType}
                 </span>
               </div>
               <div className="flex items-center justify-between gap-3 px-4 py-2.5 text-[12.5px]">
-                <span className="text-ink-muted">rclone Version</span>
-                <span className="font-mono text-[12px] text-ink-strong">
-                  {capabilities.rcloneVersion}
+                <span className="shrink-0 text-ink-muted">rclone Version</span>
+                <span className="min-w-0 truncate font-mono text-[12px] text-ink-strong">
+                  {engineStatus?.rcloneVersion ?? capabilities.rcloneVersion}
                 </span>
               </div>
             </div>

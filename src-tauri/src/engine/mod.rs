@@ -2,7 +2,19 @@
 //!
 //! Architecture reference: `architecture/02-rclone-engine-and-vfs-architecture.md`.
 
+pub mod controller;
+pub mod telemetry;
+pub mod transport;
+
+pub use controller::{
+    EngineLifecycleState, EngineStatusSnapshot, RcdEngineController, SharedEngineController,
+    is_supported_rclone_version, parse_rclone_version,
+};
+pub use telemetry::{ActiveRcTransfer, EngineTelemetrySnapshot};
+pub use transport::RcdTransport;
+
 use serde::{Deserialize, Serialize};
+use std::ffi::OsStr;
 use std::path::PathBuf;
 use std::process::Command;
 
@@ -20,27 +32,20 @@ pub struct RcloneEngineInfo {
 pub fn resolve_rc_endpoint_path() -> PathBuf {
     #[cfg(target_os = "linux")]
     {
-        if let Ok(runtime_dir) = std::env::var("XDG_RUNTIME_DIR") {
-            let mut p = PathBuf::from(runtime_dir);
-            p.push("strata");
-            p.push("rc.sock");
-            return p;
+        if let Ok(dir) = transport::UnixSocketTransport::resolve_runtime_dir() {
+            return dir.join("rc.sock");
         }
-        let mut fallback = std::env::temp_dir();
-        fallback.push("strata-rc.sock");
-        fallback
+        std::env::temp_dir().join("strata-rc.sock")
     }
 
     #[cfg(target_os = "windows")]
     {
-        PathBuf::from("127.0.0.1:5572")
+        PathBuf::from("127.0.0.1:0")
     }
 
     #[cfg(not(any(target_os = "linux", target_os = "windows")))]
     {
-        let mut fallback = std::env::temp_dir();
-        fallback.push("strata-rc.sock");
-        fallback
+        std::env::temp_dir().join("strata-rc.sock")
     }
 }
 
@@ -53,7 +58,7 @@ pub fn describe_rc_transport() -> &'static str {
 
     #[cfg(target_os = "windows")]
     {
-        "Authenticated Loopback (127.0.0.1 + Ephemeral 256-bit Bearer Token)"
+        "Authenticated Loopback (127.0.0.1:0 ephemeral + 256-bit CSPRNG Basic Auth)"
     }
 
     #[cfg(not(any(target_os = "linux", target_os = "windows")))]
@@ -62,7 +67,8 @@ pub fn describe_rc_transport() -> &'static str {
     }
 }
 
-fn background_command(program: &str) -> Command {
+/// Creates a subprocess command with `CREATE_NO_WINDOW` applied on Windows.
+pub(crate) fn background_command<S: AsRef<OsStr>>(program: S) -> Command {
     #[cfg(target_os = "windows")]
     {
         use std::os::windows::process::CommandExt;
@@ -91,7 +97,7 @@ pub fn probe_rclone_binary() -> RcloneEngineInfo {
                 .to_string();
             (true, first_line)
         }
-        _ => (false, "rclone sidecar / not found in PATH".to_string()),
+        _ => (false, "rclone not found in PATH".to_string()),
     };
 
     RcloneEngineInfo {
@@ -113,7 +119,7 @@ mod tests {
         #[cfg(target_os = "linux")]
         assert_eq!(endpoint.extension().and_then(|s| s.to_str()), Some("sock"));
         #[cfg(target_os = "windows")]
-        assert_eq!(endpoint, PathBuf::from("127.0.0.1:5572"));
+        assert_eq!(endpoint, PathBuf::from("127.0.0.1:0"));
     }
 
     #[test]

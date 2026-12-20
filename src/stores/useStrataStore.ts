@@ -15,6 +15,7 @@ import {
   INITIAL_TRANSFERS,
 } from "./seedData";
 import {
+  applyEngineTelemetryToState,
   applyPauseToTransfers,
   buildConflictLogEntry,
   buildNewRemote,
@@ -75,6 +76,7 @@ export const useStrataStore = create<StrataState>((set, get) => ({
   vfsGlobalQuotaGb: 50,
   toasts: [],
   capabilities: null,
+  engineStatus: null,
 
   navigate: (route, opts) => {
     const state = get();
@@ -264,6 +266,11 @@ export const useStrataStore = create<StrataState>((set, get) => ({
   },
 
   setCapabilities: (capabilities) => set({ capabilities }),
+
+  setEngineStatus: (engineStatus) => set({ engineStatus }),
+
+  ingestEngineTelemetry: (snapshot) =>
+    set((state) => applyEngineTelemetryToState(state, snapshot)),
 
   pushToast: (toast) =>
     set((state) => ({

@@ -4,6 +4,8 @@ import {
   CloudProvider,
   CloudRemote,
   ConflictItem,
+  EngineStatusSnapshot,
+  EngineTelemetrySnapshot,
   MirrorDirection,
   StorageMode,
   SystemCapabilities,
@@ -58,6 +60,7 @@ export interface StrataState {
   vfsGlobalQuotaGb: number;
   toasts: ToastMessage[];
   capabilities: SystemCapabilities | null;
+  engineStatus: EngineStatusSnapshot | null;
 
   navigate: (route: AppRoute, opts?: { remoteId?: string; tab?: ActivityTab; replace?: boolean }) => void;
   syncFromLocation: () => void;
@@ -90,6 +93,8 @@ export interface StrataState {
   setThemeMode: (mode: ThemeMode) => void;
   setMotionMode: (mode: MotionMode) => void;
   setCapabilities: (caps: SystemCapabilities) => void;
+  setEngineStatus: (status: EngineStatusSnapshot) => void;
+  ingestEngineTelemetry: (snapshot: EngineTelemetrySnapshot) => void;
   pushToast: (toast: Omit<ToastMessage, "id">) => void;
   dismissToast: (id: string) => void;
   resolveConflict: (conflictId: string, resolution: "keep_local" | "keep_remote" | "keep_both") => void;
@@ -284,4 +289,36 @@ export function formatEta(seconds: number | null | undefined): string {
   const mins = Math.floor(seconds / 60);
   const secs = Math.floor(seconds % 60);
   return `${String(mins).padStart(2, "0")}:${String(secs).padStart(2, "0")}`;
+}
+
+export function applyEngineTelemetryToState(
+  state: StrataState,
+  snapshot: EngineTelemetrySnapshot,
+): Partial<StrataState> {
+  const mibPerSec = Math.round((snapshot.speedBytesPerSec / (1024 * 1024)) * 10) / 10;
+  const nextBandwidth = [...state.bandwidthHistory.slice(-11), Math.max(0, mibPerSec)];
+
+  const liveTransfers: TransferItem[] = snapshot.activeTransfers.map((tx) => ({
+    id: tx.id,
+    remoteId: tx.remoteId,
+    fileName: tx.fileName,
+    direction: tx.direction,
+    progressPercent: Math.round(tx.progressPercent),
+    speedBytesPerSec: tx.speedBytesPerSec,
+    etaSeconds: tx.etaSeconds,
+    sizeBytes: tx.sizeBytes,
+    status: "active",
+  }));
+  const retainedHistory = state.transfers.filter(
+    (t) => t.status === "completed" || t.status === "failed",
+  );
+  const mergedTransfers = [...liveTransfers, ...retainedHistory].slice(0, 50);
+
+  return {
+    bandwidthHistory: nextBandwidth,
+    transfers: mergedTransfers,
+    engineStatus: state.engineStatus
+      ? { ...state.engineStatus, state: snapshot.engineState }
+      : state.engineStatus,
+  };
 }

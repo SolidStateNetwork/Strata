@@ -25,9 +25,7 @@ pub struct MountDriverStatus {
 pub fn detect_mount_driver() -> MountDriverStatus {
     #[cfg(target_os = "linux")]
     {
-        use std::process::Command;
-
-        let fuse3_ready = Command::new("fusermount3")
+        let fuse3_ready = crate::engine::background_command("fusermount3")
             .arg("--version")
             .output()
             .map(|o| o.status.success())

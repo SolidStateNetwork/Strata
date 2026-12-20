@@ -32,7 +32,7 @@ This document governs the full development lifecycle of **Strata** from its arch
 
 ## ⚙️ Phase 2: Rclone Engine Bridge, OS Keyring & Provider Onboarding
 *Reference: [`architecture/02-rclone-engine-and-vfs-architecture.md`](../architecture/02-rclone-engine-and-vfs-architecture.md) & [`architecture/04-security-and-zero-knowledge.md`](../architecture/04-security-and-zero-knowledge.md)*
-- [ ] **M2.1:** Implement Rust engine controller for `rclone rcd` (automated lifecycle management, authentication via Unix socket / ephemeral token, healthcheck, and `core/stats` telemetry stream to the UI).
+- [x] **M2.1:** Implement Rust engine controller for `rclone rcd` (automated lifecycle management, authentication via Unix socket / ephemeral token, healthcheck, and `core/stats` telemetry stream to the UI).
 - [ ] **M2.2:** Implement automatic encryption of `rclone.conf` via the native operating system keyring (`keyring` crate for Linux SecretService & Windows Credential Manager).
 - [ ] **M2.3:** Connect visual cloud onboarding wizard in the UI (1-click OAuth flow for Google Drive, OneDrive, Dropbox, plus S3/WebDAV/ProtonDrive/Nextcloud/SFTP).
 - [ ] **M2.4:** **1-Click Zero-Knowledge Vault (`rclone crypt`):** Interactive wizard for creating and unlocking end-to-end encrypted cloud folders.

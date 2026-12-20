@@ -1,6 +1,10 @@
-//! OS Keyring Integration & 1-Click Zero-Knowledge Encryption (`rclone crypt`).
+//! OS Keyring Integration, Secret Redaction & 1-Click Zero-Knowledge Encryption (`rclone crypt`).
 //!
 //! Architecture reference: `architecture/04-security-and-zero-knowledge.md`.
+
+pub mod redact;
+
+pub use redact::{redact_json_value, redact_secrets};
 
 use serde::{Deserialize, Serialize};
 
