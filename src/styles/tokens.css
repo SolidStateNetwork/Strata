@@ -1,0 +1,154 @@
+@import "@fontsource-variable/inter";
+@import "@fontsource-variable/jetbrains-mono";
+@import "tailwindcss";
+
+:root,
+[data-mode="light"] {
+  color-scheme: light;
+  --strata-font-sans: "Inter Variable", "Inter", system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  --strata-font-mono: "JetBrains Mono Variable", "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+
+  --strata-bg-canvas: #fafafa;
+  --strata-bg-surface: #ffffff;
+  --strata-bg-elevated: #ffffff;
+  --strata-bg-recessed: #f3f4f6;
+  --strata-bg-hover: #eceef2;
+  --strata-border-hairline: #e2e4e9;
+  --strata-border-strong: #717680;
+  --strata-text-strong: #111315;
+  --strata-text-default: #272a30;
+  --strata-text-muted: #525866;
+
+  --strata-accent-primary: #b45309;
+  --strata-accent-hover: #92400e;
+  --strata-accent-indicator: #d97706;
+  --strata-accent-text: #92400e;
+  --strata-accent-subtle: #fef3c7;
+  --strata-focus-ring: #b45309;
+  --strata-on-accent: #ffffff;
+
+  --strata-status-success: #047857;
+  --strata-status-success-bg: #ecfdf5;
+  --strata-status-warning: #b45309;
+  --strata-status-warning-bg: #fffbeb;
+  --strata-status-danger: #b91c1c;
+  --strata-status-danger-bg: #fef2f2;
+  --strata-status-info: #0369a1;
+  --strata-status-info-bg: #f0f9ff;
+
+  --strata-shadow-elevated: 0 12px 32px rgba(17, 19, 21, 0.12), 0 2px 6px rgba(17, 19, 21, 0.06);
+  --strata-backdrop: rgba(9, 10, 12, 0.48);
+
+  --strata-radius-xs: 4px;
+  --strata-radius-control: 6px;
+  --strata-radius-panel: 8px;
+  --strata-radius-full: 999px;
+
+  --strata-dur-instant: 80ms;
+  --strata-dur-fast: 140ms;
+  --strata-dur-base: 200ms;
+  --strata-dur-slow: 320ms;
+  --strata-ease-out: cubic-bezier(0.22, 1, 0.36, 1);
+
+  --strata-z-base: 0;
+  --strata-z-sticky: 10;
+  --strata-z-navigation: 20;
+  --strata-z-drawer: 30;
+  --strata-z-modal: 40;
+  --strata-z-popover: 50;
+  --strata-z-toast: 60;
+  --strata-z-tooltip: 70;
+}
+
+[data-mode="dark"] {
+  color-scheme: dark;
+  --strata-bg-canvas: #0c0d0f;
+  --strata-bg-surface: #141619;
+  --strata-bg-elevated: #1b1e23;
+  --strata-bg-recessed: #090a0c;
+  --strata-bg-hover: #1f2329;
+  --strata-border-hairline: #252932;
+  --strata-border-strong: #6b7280;
+  --strata-text-strong: #f3f4f6;
+  --strata-text-default: #d1d5db;
+  --strata-text-muted: #9ca3af;
+
+  --strata-accent-primary: #f59e0b;
+  --strata-accent-hover: #fbbf24;
+  --strata-accent-indicator: #f59e0b;
+  --strata-accent-text: #fbbf24;
+  --strata-accent-subtle: rgba(245, 158, 11, 0.14);
+  --strata-focus-ring: #f59e0b;
+  --strata-on-accent: #0c0d0f;
+
+  --strata-status-success: #34d399;
+  --strata-status-success-bg: rgba(52, 211, 153, 0.14);
+  --strata-status-warning: #fbbf24;
+  --strata-status-warning-bg: rgba(251, 191, 36, 0.14);
+  --strata-status-danger: #f87171;
+  --strata-status-danger-bg: rgba(248, 113, 113, 0.14);
+  --strata-status-info: #38bdf8;
+  --strata-status-info-bg: rgba(56, 189, 248, 0.14);
+
+  --strata-shadow-elevated: 0 16px 40px rgba(0, 0, 0, 0.55), 0 0 0 1px #252932;
+  --strata-backdrop: rgba(0, 0, 0, 0.64);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root,
+  [data-mode="light"],
+  [data-mode="dark"] {
+    --strata-dur-instant: 0.01ms;
+    --strata-dur-fast: 0.01ms;
+    --strata-dur-base: 0.01ms;
+    --strata-dur-slow: 0.01ms;
+  }
+}
+
+[data-motion="reduced"] {
+  --strata-dur-instant: 0.01ms;
+  --strata-dur-fast: 0.01ms;
+  --strata-dur-base: 0.01ms;
+  --strata-dur-slow: 0.01ms;
+}
+
+@theme inline {
+  --font-sans: var(--strata-font-sans);
+  --font-mono: var(--strata-font-mono);
+
+  --color-canvas: var(--strata-bg-canvas);
+  --color-surface: var(--strata-bg-surface);
+  --color-elevated: var(--strata-bg-elevated);
+  --color-recessed: var(--strata-bg-recessed);
+  --color-hover: var(--strata-bg-hover);
+  --color-hairline: var(--strata-border-hairline);
+  --color-border-strong: var(--strata-border-strong);
+
+  --color-ink-strong: var(--strata-text-strong);
+  --color-ink-default: var(--strata-text-default);
+  --color-ink-muted: var(--strata-text-muted);
+
+  --color-accent: var(--strata-accent-primary);
+  --color-accent-hover: var(--strata-accent-hover);
+  --color-accent-indicator: var(--strata-accent-indicator);
+  --color-accent-text: var(--strata-accent-text);
+  --color-accent-subtle: var(--strata-accent-subtle);
+  --color-on-accent: var(--strata-on-accent);
+  --color-focus-ring: var(--strata-focus-ring);
+
+  --color-success: var(--strata-status-success);
+  --color-success-bg: var(--strata-status-success-bg);
+  --color-warning: var(--strata-status-warning);
+  --color-warning-bg: var(--strata-status-warning-bg);
+  --color-danger: var(--strata-status-danger);
+  --color-danger-bg: var(--strata-status-danger-bg);
+  --color-info: var(--strata-status-info);
+  --color-info-bg: var(--strata-status-info-bg);
+
+  --color-backdrop: var(--strata-backdrop);
+  --shadow-elevated: var(--strata-shadow-elevated);
+
+  --radius-xs: var(--strata-radius-xs);
+  --radius-control: var(--strata-radius-control);
+  --radius-panel: var(--strata-radius-panel);
+}

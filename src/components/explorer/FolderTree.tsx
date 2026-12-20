@@ -1,235 +1,327 @@
-import React, { useState } from "react";
+import React, { useMemo } from "react";
 import {
-  AlertTriangle,
-  CheckCircle2,
+  CheckedState,
+  checkboxesFeature,
+  expandAllFeature,
+  hotkeysCoreFeature,
+  selectionFeature,
+  syncDataLoaderFeature,
+} from "@headless-tree/core";
+import { useTree } from "@headless-tree/react";
+import {
   ChevronDown,
   ChevronRight,
   Cloud,
   Folder,
+  FolderOpen,
   Lock,
   Pin,
-  RefreshCw,
+  PinOff,
 } from "lucide-react";
-import { FolderNode, StorageMode } from "../../lib/ipc";
-import { formatBytes, useStrataStore } from "../../stores/useStrataStore";
+import { CloudRemote, FolderNode } from "../../lib/ipc";
+import { FileFilterMode, formatBytes, useStrataStore } from "../../stores/useStrataStore";
+import { Badge } from "../ui/Badge";
+import { CheckboxControl } from "../ui/CheckboxControl";
 
-interface TreeRowProps {
-  node: FolderNode;
-  depth: number;
-  remoteId: string;
-  mode: StorageMode;
-  selectedFolderId: string | null;
-  onSelect: (id: string) => void;
-  onToggleSync: (remoteId: string, folderId: string) => void;
-  onTogglePin: (remoteId: string, folderId: string) => void;
+interface FolderTreeProps {
+  remote: CloudRemote;
+  searchQuery: string;
+  filter: FileFilterMode;
 }
 
-const TreeRow: React.FC<TreeRowProps> = ({
-  node,
-  depth,
-  remoteId,
-  mode,
-  selectedFolderId,
-  onSelect,
-  onToggleSync,
-  onTogglePin,
-}) => {
-  const [expanded, setExpanded] = useState(true);
-  const hasChildren = Boolean(node.children && node.children.length > 0);
-  const isSelected = selectedFolderId === node.id;
+interface TreeRecord {
+  id: string;
+  name: string;
+  node: FolderNode | null;
+  childIds: string[];
+}
+
+const ROOT_ID = "__strata_root__";
+
+function matchesFilter(node: FolderNode, query: string, filter: FileFilterMode): boolean {
+  const q = query.trim().toLowerCase();
+  const selfMatchesQuery =
+    !q || node.name.toLowerCase().includes(q) || node.path.toLowerCase().includes(q);
+  const selfMatchesFilter =
+    filter === "all" ||
+    (filter === "pinned" && node.pinnedOffline) ||
+    (filter === "encrypted" && node.encrypted) ||
+    (filter === "conflict" && node.syncState === "conflict");
+  if (selfMatchesQuery && selfMatchesFilter) return true;
+  if (node.children) {
+    return node.children.some((c) => matchesFilter(c, query, filter));
+  }
+  return false;
+}
+
+function buildRecordMap(
+  nodes: FolderNode[],
+  query: string,
+  filter: FileFilterMode,
+): { map: Record<string, TreeRecord>; checkedIds: string[]; expandedIds: string[] } {
+  const map: Record<string, TreeRecord> = {
+    [ROOT_ID]: { id: ROOT_ID, name: "root", node: null, childIds: [] },
+  };
+  const checkedIds: string[] = [];
+  const expandedIds: string[] = [];
+
+  const visit = (node: FolderNode, parentId: string) => {
+    if (!matchesFilter(node, query, filter)) return;
+    map[parentId].childIds.push(node.id);
+    map[node.id] = { id: node.id, name: node.name, node, childIds: [] };
+    if (node.selectedForSync) checkedIds.push(node.id);
+    if (node.children && node.children.length > 0) {
+      expandedIds.push(node.id);
+      for (const child of node.children) {
+        visit(child, node.id);
+      }
+    }
+  };
+
+  for (const n of nodes) {
+    visit(n, ROOT_ID);
+  }
+  return { map, checkedIds, expandedIds };
+}
+
+function renderStatusBadge(node: FolderNode) {
+  if (node.syncState === "conflict") {
+    return <Badge tone="danger">CONFLICT</Badge>;
+  }
+  if (node.syncState === "syncing") {
+    return <Badge tone="warning">SYNCING</Badge>;
+  }
+  if (node.pinnedOffline) {
+    return <Badge tone="success">PINNED</Badge>;
+  }
+  return <Badge tone="info">STREAM</Badge>;
+}
+
+export function FolderTree({ remote, searchQuery, filter }: FolderTreeProps) {
+  const selectedFolderId = useStrataStore((s) => s.selectedFolderId);
+  const selectFolder = useStrataStore((s) => s.selectFolder);
+  const toggleFolderSync = useStrataStore((s) => s.toggleFolderSync);
+  const toggleFolderPin = useStrataStore((s) => s.toggleFolderPin);
+
+  const { map, checkedIds, expandedIds } = useMemo(
+    () => buildRecordMap(remote.rootFolders, searchQuery, filter),
+    [remote.rootFolders, searchQuery, filter],
+  );
+
+  const tree = useTree<TreeRecord>({
+    rootItemId: ROOT_ID,
+    getItemName: (item) => item.getItemData().name,
+    isItemFolder: (item) => item.getItemData().childIds.length > 0,
+    canCheckFolders: true,
+    propagateCheckedState: true,
+    dataLoader: {
+      getItem: (itemId) =>
+        map[itemId] ?? { id: itemId, name: itemId, node: null, childIds: [] },
+      getChildren: (itemId) => map[itemId]?.childIds ?? [],
+    },
+    initialState: {
+      expandedItems: expandedIds,
+      selectedItems: selectedFolderId ? [selectedFolderId] : [],
+      checkedItems: checkedIds,
+    },
+    hotkeys: {
+      customTogglePin: {
+        hotkey: "KeyP",
+        handler: (_e, instance) => {
+          const focused = instance.getFocusedItem();
+          if (focused && focused.getId() !== ROOT_ID) {
+            toggleFolderPin(remote.id, focused.getId(), true);
+          }
+        },
+      },
+      customToggleSync: {
+        hotkey: "Space",
+        preventDefault: true,
+        handler: (_e, instance) => {
+          const focused = instance.getFocusedItem();
+          if (focused && focused.getId() !== ROOT_ID) {
+            toggleFolderSync(remote.id, focused.getId());
+          }
+        },
+      },
+    },
+    features: [
+      syncDataLoaderFeature,
+      selectionFeature,
+      checkboxesFeature,
+      hotkeysCoreFeature,
+      expandAllFeature,
+    ],
+  });
+
+  const visibleItems = tree.getItems();
+
+  if (map[ROOT_ID].childIds.length === 0) {
+    return null;
+  }
 
   return (
-    <>
-      <div
-        onClick={() => onSelect(node.id)}
-        className={`group flex items-center justify-between py-2 px-3 rounded-xl border transition-all cursor-pointer ${
-          isSelected
-            ? "bg-indigo-500/10 border-indigo-500/40"
-            : "border-transparent hover:bg-strata-card/70"
-        }`}
-        style={{ paddingLeft: `${depth * 20 + 12}px` }}
-      >
-        <div className="flex items-center gap-2.5 min-w-0">
-          {hasChildren ? (
-            <button
-              onClick={(e) => {
-                e.stopPropagation();
-                setExpanded(!expanded);
-              }}
-              className="p-0.5 rounded hover:bg-slate-800 text-slate-400"
-            >
-              {expanded ? (
-                <ChevronDown className="w-3.5 h-3.5" />
-              ) : (
-                <ChevronRight className="w-3.5 h-3.5" />
-              )}
-            </button>
-          ) : (
-            <span className="w-4" />
-          )}
-
-          {/* Selective Sync Checkbox */}
-          <input
-            type="checkbox"
-            checked={node.selectedForSync}
-            onChange={(e) => {
-              e.stopPropagation();
-              onToggleSync(remoteId, node.id);
-            }}
-            className="w-3.5 h-3.5 rounded border-slate-600 bg-slate-800 text-indigo-500 focus:ring-indigo-500/40"
-            title="Include folder in Selective Sync / Mount visibility"
-          />
-
-          <Folder className="w-4 h-4 text-indigo-400 shrink-0" />
-
-          <span className="text-xs font-medium text-slate-100 truncate">
-            {node.name}
-          </span>
-
-          {node.encrypted && (
-            <span
-              className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-300 text-[10px] font-mono"
-              title="Encrypted with rclone crypt"
-            >
-              <Lock className="w-2.5 h-2.5" />
-              crypt
-            </span>
-          )}
-        </div>
-
-        {/* Right Controls: Hybrid Pin Toggle, Sync Badge & Size */}
-        <div className="flex items-center gap-3 shrink-0">
-          {mode === "hybrid" && (
-            <button
-              onClick={(e) => {
-                e.stopPropagation();
-                onTogglePin(remoteId, node.id);
-              }}
-              className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-medium border transition-colors ${
-                node.pinnedOffline
-                  ? "bg-indigo-500/20 text-indigo-200 border-indigo-500/40"
-                  : "bg-slate-800/70 text-slate-400 border-slate-700/70 hover:text-slate-200"
-              }`}
-              title="Toggle Hybrid Smart Pinning (Keep 100% Offline on Local Disk)"
-            >
-              <Pin className="w-3 h-3" />
-              <span>{node.pinnedOffline ? "Pinned Offline" : "Stream Only"}</span>
-            </button>
-          )}
-
-          {/* Status Pill */}
-          {node.syncState === "synced" && (
-            <span className="inline-flex items-center gap-1 text-[11px] text-emerald-400">
-              <CheckCircle2 className="w-3.5 h-3.5" />
-              <span className="hidden sm:inline">Local Mirror</span>
-            </span>
-          )}
-          {node.syncState === "streaming" && (
-            <span className="inline-flex items-center gap-1 text-[11px] text-sky-400">
-              <Cloud className="w-3.5 h-3.5" />
-              <span className="hidden sm:inline">On-Demand Stream</span>
-            </span>
-          )}
-          {node.syncState === "syncing" && (
-            <span className="inline-flex items-center gap-1 text-[11px] text-amber-400">
-              <RefreshCw className="w-3.5 h-3.5 animate-spin" />
-              <span className="hidden sm:inline">Syncing...</span>
-            </span>
-          )}
-          {node.syncState === "conflict" && (
-            <span className="inline-flex items-center gap-1 text-[11px] text-rose-400 font-medium">
-              <AlertTriangle className="w-3.5 h-3.5" />
-              <span className="hidden sm:inline">Conflict</span>
-            </span>
-          )}
-
-          <span className="w-16 text-right font-mono text-[11px] text-slate-400">
-            {formatBytes(node.sizeBytes)}
-          </span>
-        </div>
+    <div className="w-full overflow-x-hidden rounded-panel border border-hairline bg-surface">
+      {/* Sticky column header */}
+      <div className="sticky top-0 z-10 flex h-8 items-center border-b border-hairline bg-surface px-2.5 text-[11px] font-medium uppercase tracking-[0.04em] text-ink-muted select-none">
+        <span className="min-w-0 flex-1 pl-6">Name</span>
+        <span className="hidden w-28 shrink-0 text-left sm:inline">State</span>
+        <span className="w-24 shrink-0 text-right">Size</span>
+        <span className="w-9 shrink-0 text-right">Pin</span>
       </div>
 
-      {hasChildren &&
-        expanded &&
-        node.children!.map((child) => (
-          <TreeRow
-            key={child.id}
-            node={child}
-            depth={depth + 1}
-            remoteId={remoteId}
-            mode={mode}
-            selectedFolderId={selectedFolderId}
-            onSelect={onSelect}
-            onToggleSync={onToggleSync}
-            onTogglePin={onTogglePin}
-          />
-        ))}
-    </>
-  );
-};
+      <div
+        {...tree.getContainerProps(`${remote.name} folder tree`)}
+        role="tree"
+        className="divide-y divide-hairline/60"
+      >
+        {visibleItems.map((item) => {
+          const data = item.getItemData();
+          const node = data.node;
+          if (!node) return null;
 
-export const FolderTree: React.FC = () => {
-  const {
-    remotes,
-    selectedRemoteId,
-    selectedFolderId,
-    selectFolder,
-    toggleFolderSync,
-    toggleFolderPin,
-    searchQuery,
-  } = useStrataStore();
+          const meta = item.getItemMeta();
+          const depth = Math.max(0, meta.level - 1);
+          const isFolder = item.isFolder();
+          const isExpanded = item.isExpanded();
+          const isSelected = selectedFolderId === node.id;
+          const rawChecked = item.getCheckedState();
+          const childHasDiff =
+            node.children &&
+            node.children.some((c) => c.selectedForSync !== node.selectedForSync);
+          const isIndeterminate =
+            rawChecked === CheckedState.Indeterminate || Boolean(childHasDiff);
+          const isChecked = node.selectedForSync && !isIndeterminate;
 
-  const activeRemote =
-    remotes.find((r) => r.id === selectedRemoteId) ?? remotes[0];
+          const itemProps = item.getProps();
 
-  const filteredFolders = activeRemote.rootFolders.filter((f) =>
-    f.name.toLowerCase().includes(searchQuery.toLowerCase()),
-  );
+          return (
+            <div
+              key={node.id}
+              {...itemProps}
+              role="treeitem"
+              aria-expanded={isFolder ? isExpanded : undefined}
+              aria-selected={isSelected}
+              aria-checked={isIndeterminate ? "mixed" : node.selectedForSync}
+              onClick={(e: React.MouseEvent<HTMLDivElement>) => {
+                if (typeof itemProps.onClick === "function") {
+                  itemProps.onClick(e);
+                }
+                selectFolder(node.id);
+              }}
+              style={{ paddingLeft: `${10 + depth * 18}px` }}
+              className={`group relative flex h-7 w-full items-center gap-2 pr-2.5 text-[12.5px] cursor-pointer transition-[background-color] duration-[var(--strata-dur-instant)] ease-[var(--strata-ease-out)] ${
+                isSelected
+                  ? "bg-accent-subtle text-ink-strong"
+                  : "text-ink-default hover:bg-hover"
+              }`}
+            >
+              {isSelected ? (
+                <span
+                  className="absolute inset-y-0 left-0 w-[2px] bg-accent-indicator"
+                  aria-hidden="true"
+                />
+              ) : null}
 
-  const pinnedBytes = activeRemote.rootFolders.reduce(
-    (acc, f) => acc + (f.pinnedOffline ? f.sizeBytes : 0),
-    0,
-  );
+              {/* Expand/collapse chevron */}
+              <button
+                type="button"
+                tabIndex={-1}
+                disabled={!isFolder}
+                aria-label={isExpanded ? `Collapse ${node.name}` : `Expand ${node.name}`}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  if (!isFolder) return;
+                  if (isExpanded) {
+                    item.collapse();
+                  } else {
+                    item.expand();
+                  }
+                }}
+                className={`inline-flex h-4 w-4 shrink-0 items-center justify-center rounded-xs text-ink-muted ${
+                  isFolder ? "hover:bg-hover hover:text-ink-strong cursor-pointer" : "opacity-0"
+                }`}
+              >
+                {isFolder ? (
+                  isExpanded ? (
+                    <ChevronDown className="h-3.5 w-3.5" strokeWidth={1.5} aria-hidden="true" />
+                  ) : (
+                    <ChevronRight className="h-3.5 w-3.5" strokeWidth={1.5} aria-hidden="true" />
+                  )
+                ) : null}
+              </button>
 
-  return (
-    <div className="flex-1 px-5 py-2 overflow-y-auto">
-      <div className="bg-strata-surface border border-strata-border rounded-2xl p-3">
-        <div className="flex items-center justify-between px-3 py-2 border-b border-strata-border text-[11px] text-slate-400">
-          <div className="flex items-center gap-2">
-            <span className="font-semibold uppercase tracking-wider text-slate-300">
-              Selective Folder Tree
-            </span>
-            <span>•</span>
-            <span>
-              Local Disk Footprint:{" "}
-              <strong className="text-slate-100 font-mono">
-                {activeRemote.mode === "stream"
-                  ? `${activeRemote.vfsCacheUsedGb.toFixed(1)} GB (VFS Cache)`
-                  : formatBytes(pinnedBytes)}
-              </strong>
-            </span>
-          </div>
-          <span className="font-mono text-[10px] text-slate-400">
-            Real-Time Watcher: notify (1.5s debounce)
-          </span>
-        </div>
+              {/* Tri-state selective sync checkbox */}
+              <CheckboxControl
+                checked={isChecked}
+                indeterminate={isIndeterminate}
+                ariaLabel={`Sync ${node.name}`}
+                onCheckedChange={() => toggleFolderSync(remote.id, node.id)}
+              />
 
-        <div className="mt-2 space-y-1">
-          {filteredFolders.map((folder) => (
-            <TreeRow
-              key={folder.id}
-              node={folder}
-              depth={0}
-              remoteId={activeRemote.id}
-              mode={activeRemote.mode}
-              selectedFolderId={selectedFolderId}
-              onSelect={selectFolder}
-              onToggleSync={toggleFolderSync}
-              onTogglePin={toggleFolderPin}
-            />
-          ))}
-        </div>
+              {/* Folder icon */}
+              {node.encrypted ? (
+                <Lock className="h-4 w-4 shrink-0 text-accent-text" strokeWidth={1.5} aria-hidden="true" />
+              ) : node.pinnedOffline ? (
+                isExpanded && isFolder ? (
+                  <FolderOpen className="h-4 w-4 shrink-0 text-ink-strong" strokeWidth={1.5} aria-hidden="true" />
+                ) : (
+                  <Folder className="h-4 w-4 shrink-0 text-ink-strong" strokeWidth={1.5} aria-hidden="true" />
+                )
+              ) : (
+                <Cloud className="h-4 w-4 shrink-0 text-info" strokeWidth={1.5} aria-hidden="true" />
+              )}
+
+              {/* Truncated name + optional CRYPT badge */}
+              <div className="flex min-w-0 flex-1 items-center gap-2">
+                <span
+                  className={`min-w-0 truncate ${isFolder || isSelected ? "font-medium" : "font-normal"}`}
+                  title={node.path}
+                >
+                  {node.name}
+                </span>
+                {node.encrypted ? <Badge tone="accent">CRYPT</Badge> : null}
+              </div>
+
+              {/* State badge */}
+              <div className="hidden w-28 shrink-0 items-center sm:flex">
+                {renderStatusBadge(node)}
+              </div>
+
+              {/* Size column */}
+              <span className="w-24 shrink-0 text-right font-mono text-[12px] tabular-nums text-ink-muted">
+                {formatBytes(node.sizeBytes)}
+              </span>
+
+              {/* Pin Offline toggle */}
+              <button
+                type="button"
+                aria-label={
+                  node.pinnedOffline
+                    ? `Unpin ${node.name} from offline storage`
+                    : `Pin ${node.name} for offline access`
+                }
+                title={node.pinnedOffline ? "Unpin offline (P)" : "Pin offline (P)"}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  toggleFolderPin(remote.id, node.id, true);
+                }}
+                className={`inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-xs cursor-pointer transition-[background-color,color] duration-[var(--strata-dur-instant)] ${
+                  node.pinnedOffline
+                    ? "text-accent-text hover:bg-hover"
+                    : "text-ink-muted hover:bg-hover hover:text-ink-strong"
+                }`}
+              >
+                {node.pinnedOffline ? (
+                  <Pin className="h-3.5 w-3.5" strokeWidth={1.5} aria-hidden="true" />
+                ) : (
+                  <PinOff className="h-3.5 w-3.5" strokeWidth={1.5} aria-hidden="true" />
+                )}
+              </button>
+            </div>
+          );
+        })}
       </div>
     </div>
   );
-};
+}

@@ -1,4 +1,17 @@
-import { CloudRemote, ConflictItem, TransferItem } from "../lib/ipc";
+import {
+  ActivityLogEntry,
+  CloudRemote,
+  ConflictItem,
+  TransferItem,
+} from "../lib/ipc";
+
+export const DEFAULT_IGNORE_PATTERNS = [
+  ".DS_Store",
+  "Thumbs.db",
+  "node_modules/",
+  "*.tmp",
+  "~$*",
+];
 
 export const INITIAL_REMOTES: CloudRemote[] = [
   {
@@ -7,7 +20,7 @@ export const INITIAL_REMOTES: CloudRemote[] = [
     provider: "gdrive",
     accountLabel: "workspace@example.org",
     mode: "hybrid",
-    mountTarget: "~/Cloud/GoogleDrive (or Z:)",
+    mountTarget: "~/Cloud/GoogleDrive",
     localMirrorPath: "~/Strata/GoogleDrive-Pinned",
     mirrorDirection: "bidirectional",
     softDeleteArchive: true,
@@ -18,7 +31,7 @@ export const INITIAL_REMOTES: CloudRemote[] = [
     usedBytes: 1_420_000_000_000,
     totalBytes: 2_000_000_000_000,
     status: "mounted",
-    ignorePatterns: [".DS_Store", "Thumbs.db", "node_modules/", "*.tmp", "~$*"],
+    ignorePatterns: [...DEFAULT_IGNORE_PATTERNS],
     rootFolders: [
       {
         id: "f-projects",
@@ -131,7 +144,7 @@ export const INITIAL_REMOTES: CloudRemote[] = [
     provider: "protondrive",
     accountLabel: "vault@example.org",
     mode: "stream",
-    mountTarget: "~/Cloud/ProtonDrive (or X:)",
+    mountTarget: "~/Cloud/ProtonDrive",
     localMirrorPath: "~/Strata/ProtonDrive",
     mirrorDirection: "bidirectional",
     softDeleteArchive: true,
@@ -176,6 +189,7 @@ export const INITIAL_TRANSFERS: TransferItem[] = [
     direction: "upload",
     progressPercent: 74,
     speedBytesPerSec: 28_400_000,
+    etaSeconds: 12,
     sizeBytes: 148_000_000,
     status: "active",
   },
@@ -186,6 +200,7 @@ export const INITIAL_TRANSFERS: TransferItem[] = [
     direction: "upload",
     progressPercent: 42,
     speedBytesPerSec: 41_200_000,
+    etaSeconds: 26,
     sizeBytes: 620_000_000,
     status: "active",
   },
@@ -195,9 +210,52 @@ export const INITIAL_TRANSFERS: TransferItem[] = [
     fileName: "01_Active_Projects/Strata_Architecture_Specs/03-sync-modes.md",
     direction: "download",
     progressPercent: 100,
-    speedBytesPerSec: 0,
+    speedBytesPerSec: null,
+    etaSeconds: null,
     sizeBytes: 64_000,
     status: "completed",
+  },
+  {
+    id: "tx-4",
+    remoteId: "hetzner-s3-vault",
+    fileName: "Photography_RAW_Catalog/2026-12/frame_0412.dng",
+    direction: "upload",
+    progressPercent: 18,
+    speedBytesPerSec: null,
+    etaSeconds: null,
+    sizeBytes: 42_000_000,
+    status: "failed",
+  },
+];
+
+export const INITIAL_ACTIVITY_LOGS: ActivityLogEntry[] = [
+  {
+    id: "log-1",
+    timestampIso: "2026-12-20 20:54:11",
+    level: "info",
+    remoteId: "gdrive-work",
+    message: "rclone rcd mounted gdrive-work via VFS mode=full (token=<REDACTED>)",
+  },
+  {
+    id: "log-2",
+    timestampIso: "2026-12-20 20:55:02",
+    level: "info",
+    remoteId: "hetzner-s3-vault",
+    message: "Bisync watcher detected 2 pending changes in Workstation_Repositories",
+  },
+  {
+    id: "log-3",
+    timestampIso: "2026-12-20 20:56:19",
+    level: "warn",
+    remoteId: "gdrive-work",
+    message: "Conflict detected on 04_Contracts_&_Invoices/Q4_Roadmap_Budget.xlsx",
+  },
+  {
+    id: "log-4",
+    timestampIso: "2026-12-20 20:57:04",
+    level: "error",
+    remoteId: "hetzner-s3-vault",
+    message: "Upload interrupted for frame_0412.dng (HTTP 503 transient backoff)",
   },
 ];
 
@@ -206,9 +264,11 @@ export const INITIAL_CONFLICTS: ConflictItem[] = [
     id: "conf-1",
     remoteId: "gdrive-work",
     relativePath: "04_Contracts_&_Invoices/Q4_Roadmap_Budget.xlsx",
-    localModifiedIso: "2026-11-01 00:54 CET",
+    localModifiedIso: "2026-11-01 00:54",
     localSizeBytes: 2_480_120,
-    remoteModifiedIso: "2026-11-01 00:56 CET",
+    localHashPrefix: "sha256:9a4f8c1d",
+    remoteModifiedIso: "2026-11-01 00:56",
     remoteSizeBytes: 2_512_890,
+    remoteHashPrefix: "sha256:e2c71b04",
   },
 ];

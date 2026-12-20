@@ -1,94 +1,90 @@
-import React from "react";
-import { Cloud, HardDriveDownload, Pin } from "lucide-react";
+import { useEffect, useState } from "react";
+import { Check, Cloud, Copy, HardDrive, Pin } from "lucide-react";
 import { StorageMode } from "../../lib/ipc";
-import { useStrataStore } from "../../stores/useStrataStore";
+import { SegmentedOption, SegmentedSwitch } from "../ui/SegmentedSwitch";
 
-const MODES: {
-  id: StorageMode;
-  title: string;
-  subtitle: string;
-  badge: string;
-  icon: React.ReactNode;
-}[] = [
+interface ModeSwitcherProps {
+  mode: StorageMode;
+  mountTarget: string;
+  localMirrorPath: string;
+  onModeChange: (mode: StorageMode) => void;
+}
+
+const MODE_OPTIONS: SegmentedOption<StorageMode>[] = [
   {
-    id: "stream",
-    title: "Stream Mount",
-    subtitle: "Virtual Drive (FUSE3 / WinFsp Z:) — 0 GB permanent disk use",
-    badge: "0 GB Local",
-    icon: <Cloud className="w-4 h-4" />,
+    value: "stream",
+    label: "Stream",
+    icon: <Cloud className="h-3.5 w-3.5" strokeWidth={1.5} />,
+    title: "Stream Mount (Ctrl+1)",
   },
   {
-    id: "hybrid",
-    title: "Hybrid Smart Pinning",
-    subtitle: "Virtual mount for everything + pin specific folders offline",
-    badge: "Best of Both",
-    icon: <Pin className="w-4 h-4" />,
+    value: "hybrid",
+    label: "Hybrid",
+    icon: <Pin className="h-3.5 w-3.5" strokeWidth={1.5} />,
+    title: "Hybrid Smart Pinning (Ctrl+2)",
   },
   {
-    id: "mirror",
-    title: "Full Offline Mirror",
-    subtitle: "100% physical local folder mirror with real-time notify watcher",
-    badge: "100% Offline",
-    icon: <HardDriveDownload className="w-4 h-4" />,
+    value: "mirror",
+    label: "Mirror",
+    icon: <HardDrive className="h-3.5 w-3.5" strokeWidth={1.5} />,
+    title: "Full Offline Mirror (Ctrl+3)",
   },
 ];
 
-export const ModeSwitcher: React.FC = () => {
-  const { remotes, selectedRemoteId, setRemoteMode } = useStrataStore();
-  const activeRemote =
-    remotes.find((r) => r.id === selectedRemoteId) ?? remotes[0];
+export function ModeSwitcher({
+  mode,
+  mountTarget,
+  localMirrorPath,
+  onModeChange,
+}: ModeSwitcherProps) {
+  const [copied, setCopied] = useState(false);
+  const activePath = mode === "mirror" ? localMirrorPath : mountTarget;
+
+  useEffect(() => {
+    if (!copied) return;
+    const timer = window.setTimeout(() => setCopied(false), 2000);
+    return () => window.clearTimeout(timer);
+  }, [copied]);
+
+  const handleCopy = async () => {
+    try {
+      await navigator.clipboard.writeText(activePath);
+      setCopied(true);
+    } catch {
+      setCopied(true);
+    }
+  };
 
   return (
-    <div className="px-5 pt-4 pb-2 shrink-0">
-      <div className="grid grid-cols-3 gap-2.5 p-1.5 rounded-2xl bg-strata-surface border border-strata-border">
-        {MODES.map((m) => {
-          const isActive = activeRemote.mode === m.id;
-          return (
-            <button
-              key={m.id}
-              onClick={() => setRemoteMode(activeRemote.id, m.id)}
-              className={`text-left p-3 rounded-xl border transition-all ${
-                isActive
-                  ? "bg-strata-card border-indigo-500/60 shadow-md shadow-indigo-950/40"
-                  : "border-transparent hover:bg-strata-card/40 text-slate-400"
-              }`}
-            >
-              <div className="flex items-center justify-between mb-1">
-                <div className="flex items-center gap-2">
-                  <span
-                    className={`p-1.5 rounded-lg ${
-                      isActive
-                        ? "bg-indigo-500/20 text-indigo-300"
-                        : "bg-slate-800/80 text-slate-400"
-                    }`}
-                  >
-                    {m.icon}
-                  </span>
-                  <span
-                    className={`text-xs font-semibold ${
-                      isActive ? "text-slate-100" : "text-slate-300"
-                    }`}
-                  >
-                    {m.title}
-                  </span>
-                </div>
-                <span
-                  className={`text-[10px] font-mono px-1.5 py-0.5 rounded ${
-                    isActive
-                      ? "bg-indigo-500/20 text-indigo-300 border border-indigo-500/30"
-                      : "bg-slate-800 text-slate-400"
-                  }`}
-                >
-                  {m.badge}
-                </span>
-              </div>
-              <p className="text-[11px] text-slate-400 leading-snug line-clamp-1">
-                {m.subtitle}
-              </p>
-            </button>
-          );
-        })}
+    <div className="flex flex-wrap items-center gap-2">
+      <SegmentedSwitch<StorageMode>
+        value={mode}
+        onValueChange={onModeChange}
+        options={MODE_OPTIONS}
+        ariaLabel="Storage sync mode"
+      />
+
+      <div className="inline-flex h-8 max-w-[260px] items-center gap-1.5 rounded-control border border-hairline bg-recessed px-2.5">
+        <span
+          className="min-w-0 truncate font-mono text-[12px] text-ink-default select-text"
+          title={activePath}
+        >
+          {activePath}
+        </span>
+        <button
+          type="button"
+          onClick={handleCopy}
+          aria-label={copied ? "Path copied" : "Copy active mount path"}
+          title={copied ? "Copied" : "Copy path"}
+          className="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-xs text-ink-muted hover:bg-hover hover:text-ink-strong cursor-pointer"
+        >
+          {copied ? (
+            <Check className="h-3.5 w-3.5 text-success" strokeWidth={1.75} aria-hidden="true" />
+          ) : (
+            <Copy className="h-3.5 w-3.5" strokeWidth={1.5} aria-hidden="true" />
+          )}
+        </button>
       </div>
     </div>
   );
-};
+}

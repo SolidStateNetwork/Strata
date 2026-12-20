@@ -1,45 +1,86 @@
-import React, { useEffect } from "react";
-import { ConflictModal } from "./components/conflicts/ConflictModal";
-import { FolderTree } from "./components/explorer/FolderTree";
-import { Header } from "./components/layout/Header";
-import { InspectorDrawer } from "./components/layout/InspectorDrawer";
-import { Sidebar } from "./components/layout/Sidebar";
-import { ModeSwitcher } from "./components/modes/ModeSwitcher";
-import { OnboardingModal } from "./components/onboarding/OnboardingModal";
-import { TransferHub } from "./components/transfers/TransferHub";
+import { useEffect } from "react";
 import { fetchSystemCapabilities } from "./lib/ipc";
+import { useGlobalShortcuts } from "./lib/useGlobalShortcuts";
 import { useStrataStore } from "./stores/useStrataStore";
+import { AppShell, useViewportWidth } from "./components/ux/AppShell";
+import { Header } from "./components/layout/Header";
+import { Sidebar } from "./components/layout/Sidebar";
+import { InspectorDrawer } from "./components/layout/InspectorDrawer";
+import { TransferHub } from "./components/transfers/TransferHub";
+import { CommandPalette } from "./components/overlays/CommandPalette";
+import { ConflictModal } from "./components/conflicts/ConflictModal";
+import { ToastRegion } from "./components/ui/ToastRegion";
+import ExplorerFilesRoute from "./routes/remotes/[remoteId]/files";
+import ActivityRoute from "./routes/activity";
+import OnboardingRoute from "./routes/onboarding";
+import SettingsRoute from "./routes/settings";
 
-export const App: React.FC = () => {
-  const setCapabilities = useStrataStore((state) => state.setCapabilities);
+export default function App() {
+  const activeRoute = useStrataStore((s) => s.activeRoute);
+  const remotes = useStrataStore((s) => s.remotes);
+  const selectedRemoteId = useStrataStore((s) => s.selectedRemoteId);
+  const setCapabilities = useStrataStore((s) => s.setCapabilities);
+  const syncFromLocation = useStrataStore((s) => s.syncFromLocation);
+  const inspectorSheetOpen = useStrataStore((s) => s.inspectorSheetOpen);
+  const setInspectorSheetOpen = useStrataStore((s) => s.setInspectorSheetOpen);
+  const sidebarSheetOpen = useStrataStore((s) => s.sidebarSheetOpen);
+  const setSidebarSheetOpen = useStrataStore((s) => s.setSidebarSheetOpen);
+  const layoutResetKey = useStrataStore((s) => s.layoutResetKey);
+  const toasts = useStrataStore((s) => s.toasts);
+  const dismissToast = useStrataStore((s) => s.dismissToast);
+
+  const viewportWidth = useViewportWidth();
+  useGlobalShortcuts();
 
   useEffect(() => {
-    fetchSystemCapabilities().then((caps) => {
-      setCapabilities(caps);
+    fetchSystemCapabilities().then(setCapabilities).catch(() => {
+      // Safe fallback handled inside fetchSystemCapabilities
     });
   }, [setCapabilities]);
 
+  useEffect(() => {
+    const onPopState = () => syncFromLocation();
+    window.addEventListener("popstate", onPopState);
+    return () => window.removeEventListener("popstate", onPopState);
+  }, [syncFromLocation]);
+
+  const activeRemote =
+    remotes.find((r) => r.id === selectedRemoteId) ?? remotes[0] ?? null;
+
+  const showInspector = activeRoute === "files" && Boolean(activeRemote);
+  const showInspectorToggle = showInspector && viewportWidth < 1180;
+
   return (
-    <div className="h-screen w-screen overflow-hidden flex bg-strata-bg text-slate-100">
-      {/* Column 1: Left Cloud Remote Navigation */}
-      <Sidebar />
+    <>
+      <AppShell
+        header={<Header showInspectorToggle={showInspectorToggle} />}
+        sidebar={<Sidebar />}
+        inspector={
+          showInspector && activeRemote ? (
+            <InspectorDrawer remote={activeRemote} />
+          ) : undefined
+        }
+        bottomDock={activeRoute === "files" ? <TransferHub /> : undefined}
+        inspectorSheetOpen={inspectorSheetOpen}
+        onInspectorSheetOpenChange={setInspectorSheetOpen}
+        sidebarSheetOpen={sidebarSheetOpen}
+        onSidebarSheetOpenChange={setSidebarSheetOpen}
+        layoutResetKey={layoutResetKey}
+      >
+        {activeRoute === "activity" ? (
+          <ActivityRoute />
+        ) : activeRoute === "onboarding" ? (
+          <OnboardingRoute />
+        ) : activeRoute === "settings" ? (
+          <SettingsRoute />
+        ) : (
+          <ExplorerFilesRoute remote={activeRemote} />
+        )}
+      </AppShell>
 
-      {/* Column 2: Main Center Workspace + Bottom Live Transfer Hub */}
-      <div className="flex-1 flex flex-col min-w-0 overflow-hidden">
-        <Header />
-        <ModeSwitcher />
-        <FolderTree />
-        <TransferHub />
-      </div>
-
-      {/* Column 3: Right Policy & VFS Inspector */}
-      <InspectorDrawer />
-
-      {/* Modals */}
+      <CommandPalette />
       <ConflictModal />
-      <OnboardingModal />
-    </div>
+      <ToastRegion toasts={toasts} onDismiss={dismissToast} />
+    </>
   );
-};
-
-export default App;
+}
