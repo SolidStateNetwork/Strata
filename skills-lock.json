@@ -55,6 +55,9 @@
     "sharp-edges": {
       "sha256": "cf6c6bb562db8e72cbc923d6dad17db95e76dfcd50056eabe1258a050f8adc1b"
     },
+    "strata-devops-manager": {
+      "sha256": "769b97346e3ede1dc2b738025858624e63a6b640448d74879f06982a147ea500"
+    },
     "strata-rclone-security": {
       "sha256": "25ce21f39be80a649e3ccd5a4dc7857ac35221de2b9d245d1affaf0bbc844c30"
     },

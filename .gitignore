@@ -48,6 +48,8 @@ temp/
 test-results/
 playwright-report/
 blob-report/
+TASK.md
+tasks/*.local.md
 
 # --- IDE & OS Files ---
 .vscode/*
