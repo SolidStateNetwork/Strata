@@ -34,6 +34,22 @@
 
 ## 📜 Chronological Engineering Log (Newest First)
 
+### [BB-013] 2026-12-20 23:02 (UTC) — [CORE-RCD / UI-SHELL] Implement `rclone rcd` Lifecycle Controller, Hardened Auth Transport & Live `core/stats` Telemetry
+- **Actor:** Antigravity AI (Rust Engine & IPC Engineer)
+- **Type:** `ENGINE` | `SECURITY` | `FEATURE`
+- **Affected Modules:** `CORE-RCD`, `CORE-SECURITY`, `MODE-STREAM`, `UI-SHELL`
+- **Goal / Context:** Deliver Milestone `M2.1` (`CORE-RCD`) with a persistent, hardened local `rclone rcd` JSON-RPC controller, ephemeral 256-bit CSPRNG Basic Auth injected strictly via child environment variables, centralized secret redaction, graceful degradation when `rclone` is missing or `< 1.68.0`, and throttled `"strata://telemetry"` streaming to the React UI. (Sequential ID `[BB-013]` follows `[BB-012]` already merged on `main` via PR #6.)
+- **Steps Performed:**
+  1. Added pure-Rust dependencies (`base64`, `getrandom`, `zeroize` with `derive`) and `proptest` dev-dependency to `src-tauri/Cargo.toml` with zero native C/OpenSSL dependencies.
+  2. Added `src-tauri/src/error.rs` defining `StrataErrorCode` (`SCREAMING_SNAKE_CASE`) and `StrataError` (`camelCase`) with automatic secret redaction on both `message` and `remediation`.
+  3. Implemented centralized, strictly idempotent `src-tauri/src/security/redact.rs` (`redact_secrets`, `redact_json_value`, `is_sensitive_key`) covering credentials, headers, CLI flags, URL userinfo, and nested JSON payloads, verified with unit and `proptest` suites.
+  4. Implemented `src-tauri/src/engine/transport.rs` with `EphemeralRcCredentials` (`Zeroizing<String>`), trait `RcdTransport`, `LoopbackTcpTransport` (`127.0.0.1:0` ephemeral, rejecting `0.0.0.0`/non-loopback), Linux `UnixSocketTransport` (`$XDG_RUNTIME_DIR/strata/rc.sock` or `<temp_dir>/strata-<uid>`, symlink & foreign-UID rejection, `0o700` dir / `0o600` socket modes, stale socket cleanup), and HTTP/1.1 `Content-Length` + `Transfer-Encoding: chunked` framing with mock server tests.
+  5. Implemented `src-tauri/src/engine/telemetry.rs` (`EngineTelemetrySnapshot`, `ActiveRcTransfer`, `parse_core_stats`, `TelemetryThrottleGate` `>= 250ms` throttle, `1000ms` polling worker emitting `"strata://telemetry"`).
+  6. Implemented `src-tauri/src/engine/controller.rs` (`RcdEngineController` / `SharedEngineController`), promoted `background_command` in `src-tauri/src/engine/mod.rs` (also routed `mount/mod.rs` `fusermount3` probe through it), added `rclone >= 1.68.0` version parsing, `4s` readiness backoff (`rc/noop` + `core/version`), graceful `Degraded` fallback, bounded crash recovery (max 2 retries), and `core/quit` -> kill -> unlink shutdown.
+  7. Upgraded `src-tauri/src/ipc/mod.rs` commands to `Result<T, StrataError>`, added `get_engine_status`, `start_rclone_engine`, `stop_rclone_engine`, and `poll_engine_telemetry`, managed `SharedEngineController` in `src-tauri/src/lib.rs`, triggered non-blocking startup in `.setup(...)`, and stopped cleanly on `RunEvent::Exit`.
+  8. Updated `src/lib/ipc.ts` (lazy dynamic `@tauri-apps/api/core` and `@tauri-apps/api/event` imports guarded by `isTauriRuntime()`, `maskEndpointForDisplay`, `normalizeStrataError`), `src/stores/remoteMutations.ts`, `src/stores/useStrataStore.ts`, `src/App.tsx`, `src/components/layout/Sidebar.tsx`, and `src/routes/settings.tsx` (`RUNNING`/`DEGRADED`/`READY` badge + remediation row + doctor re-probe).
+- **Verification:** Verified locally with `npm run verify:all` (main JS chunk `491.39 kB` < `500 kB`, `0` Vite warnings), `npm run ui:verify` (`12/12` renders passing), `audit_readme.py README.md`, `npm run doctor`, `cargo fmt --all -- --check`, `cargo clippy --all-targets -- -D warnings` (`0` warnings), and `cargo test` (`28/28` passed incl. `proptest`).
+
 ### [BB-012] 2026-12-20 22:40 (UTC) — [BRAND-ASSETS / ARCH-LEXICON] Execute Approved 5-Slot Higgsfield Nano Banana 3 Concept Pass (2.5 / 52 Credits)
 - **Actor:** Antigravity AI (Brand & Asset Execution Engineer)
 - **Type:** `UI` | `ARCHITECTURE`

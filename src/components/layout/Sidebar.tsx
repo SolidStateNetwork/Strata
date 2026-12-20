@@ -34,8 +34,37 @@ export function Sidebar() {
   const activeRoute = useStrataStore((s) => s.activeRoute);
   const conflicts = useStrataStore((s) => s.conflicts);
   const capabilities = useStrataStore((s) => s.capabilities);
+  const engineStatus = useStrataStore((s) => s.engineStatus);
   const selectRemote = useStrataStore((s) => s.selectRemote);
   const navigate = useStrataStore((s) => s.navigate);
+
+  const engineDotClass =
+    engineStatus?.state === "running"
+      ? "bg-success"
+      : engineStatus?.state === "starting" || engineStatus?.state === "stopping"
+        ? "bg-warning"
+        : engineStatus?.state === "degraded" || capabilities?.rcloneAvailable === false
+          ? "bg-danger"
+          : engineStatus?.state === "stopped"
+            ? "bg-border-strong"
+            : "bg-success";
+
+  const engineLabel =
+    engineStatus?.state === "running"
+      ? "Running"
+      : engineStatus?.state === "starting"
+        ? "Starting"
+        : engineStatus?.state === "stopping"
+          ? "Stopping"
+          : engineStatus?.state === "degraded" || capabilities?.rcloneAvailable === false
+            ? "Degraded"
+            : engineStatus?.state === "stopped"
+              ? "Stopped"
+              : "Ready";
+
+  const engineSubtitle = engineStatus?.lastError
+    ? engineStatus.lastError.code
+    : (capabilities?.mountDriverName ?? "Detecting mount driver...");
 
   return (
     <div className="flex h-full min-h-0 flex-col bg-surface text-ink-default select-none">
@@ -184,17 +213,15 @@ export function Sidebar() {
         <div className="flex items-center justify-between gap-2">
           <span className="inline-flex items-center gap-1.5 text-ink-strong">
             <span
-              className="h-1.5 w-1.5 rounded-full bg-success"
+              className={`h-1.5 w-1.5 rounded-full ${engineDotClass}`}
               aria-hidden="true"
             />
             rclone rcd
           </span>
-          <span className="tabular-nums text-ink-muted">
-            {capabilities?.rcloneAvailable === false ? "Offline" : "Ready"}
-          </span>
+          <span className="tabular-nums text-ink-muted">{engineLabel}</span>
         </div>
-        <div className="mt-1 truncate" title={capabilities?.mountDriverName ?? "FUSE3 / WinFsp"}>
-          {capabilities?.mountDriverName ?? "Detecting mount driver..."}
+        <div className="mt-1 truncate" title={engineSubtitle}>
+          {engineSubtitle}
         </div>
       </div>
     </div>

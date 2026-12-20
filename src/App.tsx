@@ -1,5 +1,9 @@
 import { lazy, Suspense, useEffect } from "react";
-import { fetchSystemCapabilities } from "./lib/ipc";
+import {
+  fetchEngineStatus,
+  fetchSystemCapabilities,
+  subscribeEngineTelemetry,
+} from "./lib/ipc";
 import { useGlobalShortcuts } from "./lib/useGlobalShortcuts";
 import { useStrataStore } from "./stores/useStrataStore";
 import { AppShell, useViewportWidth } from "./components/ux/AppShell";
@@ -22,6 +26,8 @@ export default function App() {
   const remotes = useStrataStore((s) => s.remotes);
   const selectedRemoteId = useStrataStore((s) => s.selectedRemoteId);
   const setCapabilities = useStrataStore((s) => s.setCapabilities);
+  const setEngineStatus = useStrataStore((s) => s.setEngineStatus);
+  const ingestEngineTelemetry = useStrataStore((s) => s.ingestEngineTelemetry);
   const syncFromLocation = useStrataStore((s) => s.syncFromLocation);
   const inspectorSheetOpen = useStrataStore((s) => s.inspectorSheetOpen);
   const setInspectorSheetOpen = useStrataStore((s) => s.setInspectorSheetOpen);
@@ -38,7 +44,32 @@ export default function App() {
     fetchSystemCapabilities().then(setCapabilities).catch(() => {
       // Safe fallback handled inside fetchSystemCapabilities
     });
-  }, [setCapabilities]);
+    fetchEngineStatus().then(setEngineStatus).catch(() => {
+      // Initial engine status probe stays non-fatal
+    });
+  }, [setCapabilities, setEngineStatus]);
+
+  useEffect(() => {
+    let cancelled = false;
+    let unlisten: (() => void) | null = null;
+    subscribeEngineTelemetry(ingestEngineTelemetry)
+      .then((fn) => {
+        if (cancelled) {
+          fn();
+        } else {
+          unlisten = fn;
+        }
+      })
+      .catch(() => {
+        // Subscription is a no-op outside Tauri runtime
+      });
+    return () => {
+      cancelled = true;
+      if (unlisten) {
+        unlisten();
+      }
+    };
+  }, [ingestEngineTelemetry]);
 
   useEffect(() => {
     const onPopState = () => syncFromLocation();
