@@ -41,12 +41,22 @@ vault/
 tmp/
 temp/
 
+# --- Local Agent Mirrors, Asset Caches & Test Reports ---
+.claude/
+.cursor/skills/
+.higgsfield/
+test-results/
+playwright-report/
+blob-report/
+
 # --- IDE & OS Files ---
 .vscode/*
 !.vscode/extensions.json
+!.vscode/mcp.json
 .idea/
 .DS_Store
 Thumbs.db
 *~
 *.swp
 *.swo
+

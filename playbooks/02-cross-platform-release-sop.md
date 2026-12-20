@@ -6,7 +6,7 @@ This playbook defines the standard procedure for building, testing, and publishi
 
 ## 1. Pre-Release Verification
 - [ ] Bump the semantic version (`vX.Y.Z`) synchronously across `package.json`, `src-tauri/Cargo.toml`, and `src-tauri/tauri.conf.json`.
-- [ ] Run all automated checks (`npm run typecheck`, `npm run build`, `cargo test`, and `python playbooks/scripts/verify-lexicon-completeness.py`) with 0 errors.
+- [ ] Run all automated checks (`npm run verify:all`, `cargo fmt --manifest-path src-tauri/Cargo.toml --all -- --check`, `cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings`, and `cargo test --manifest-path src-tauri/Cargo.toml`) with 0 errors.
 - [ ] Verify GPL-3.0 license compliance across dependencies.
 
 ## 2. Linux Build Matrix

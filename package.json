@@ -10,7 +10,11 @@
     "build": "tsc && vite build",
     "typecheck": "tsc --noEmit",
     "lint": "tsc --noEmit",
-    "test": "python playbooks/scripts/verify-lexicon-completeness.py",
+    "verify:lexicon": "node .agents/scripts/verify-lexicon-completeness.mjs",
+    "verify:skills": "node .agents/scripts/verify-skills-lock.mjs",
+    "verify:all": "npm run verify:lexicon && npm run verify:skills && npm run typecheck && npm run build",
+    "doctor": "node scripts/init-project.mjs --doctor",
+    "test": "npm run verify:lexicon && npm run verify:skills",
     "preview": "vite preview",
     "tauri": "tauri"
   },

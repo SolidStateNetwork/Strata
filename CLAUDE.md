@@ -1,40 +1,11 @@
-# 🤖 CLAUDE.md — Mandatory Claude Code Enforcement Directive
+# CLAUDE.md - AI Governance Pointer
 
-> **Primary Governance Reference:** Read and strictly follow [`AGENTS.md`](./AGENTS.md) **BEFORE** taking any action in this repository (`SolidStateNetwork/Strata`).
->
-> **Core Mandate:**
-> - Read the rules **BEFORE** you do anything.
-> - Follow them **ALWAYS** with zero exceptions.
-> - Commit and push after **EVERY** change in the **same turn**.
-> - **No batching. No postponing. No skipping steps.**
+Read and obey [`AGENTS.md`](./AGENTS.md) as the single source of truth before taking any action in `SolidStateNetwork/Strata`.
 
----
-
-## 1. Non-Negotiable Rules
-
-1. **Strict Single-Repository Isolation:** Work **100% exclusively** inside the current repository working directory (`CWD`). Never read, modify, or execute commands in sibling directories (`../`).
-2. **Language Standard:**
-   - **Chat with User:** **German**
-   - **All Repository Files (Code, Docs, Comments, Commit Messages):** **100% English**
-3. **Public Clean-Room Security:** Never commit credentials, `rclone.conf`, `.env`, private keys, or local workstation paths.
-4. **Same-Turn Commit & Push:** Every turn that creates, edits, or deletes any repository file **must** finish with `git commit` and `git push origin main` in the exact same turn.
-
----
-
-## 2. Explicit Post-Change Checklist (Mandatory Every Turn)
-
-Before ending any turn in which files were modified, complete **all** steps below without exception:
-
-- [ ] **Step 1 — Verify Language & Clean-Room Compliance:** Confirm 100% English repository text and zero secrets or local user paths.
-- [ ] **Step 2 — Update Project Memory (if applicable):** Sync [`memory/PROJECT_STATE.md`](./memory/PROJECT_STATE.md), [`memory/MILESTONES.md`](./memory/MILESTONES.md), and [`memory/BLACKBOX.md`](./memory/BLACKBOX.md) when architecture, features, or governance change.
-- [ ] **Step 3 — Run Verification Checks:**
-  - Run `python playbooks/scripts/verify-lexicon-completeness.py`
-  - If `src/` changed: `npm run typecheck && npm run build`
-  - If `src-tauri/` changed: `cargo check --manifest-path src-tauri/Cargo.toml`
-- [ ] **Step 4 — Commit & Push Immediately (Same Turn):**
-  - `git add -A`
-  - `git commit -m "<type>(<scope>): <english summary>"`
-  - `git push origin main`
-  - Verify `git status -sb` is clean (`## main...origin/main`).
-
-**No batching. No postponing. No skipping steps.**
+1. **Single-Repository Isolation:** Operate strictly inside `CWD` (`../` is forbidden).
+2. **Language & Line Endings:** Chat in German; write 100% of repository files, comments, commits, and PRs in English with `LF` line endings (Windows `.ps1`/`.bat`/`.cmd`/`.wxs` use `CRLF`).
+3. **Clean-Room Zero-Secret Policy:** Never commit credentials, `rclone.conf`, `.env*`, private keys, personal emails, or workstation paths.
+4. **Scoped Rules:** Read `.agents/rules/rust-tauri-multi-os.md` before editing `src-tauri/**` and `.agents/rules/desktop-ui-craft.md` before editing `src/**`.
+5. **Feature Branch & PR Workflow:** Never push directly to `main`, never use `--no-verify`, and never force-push.
+6. **Mandatory Gates:** Run `npm run verify:all`, `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, and `cargo test` before opening or merging a PR.
+7. **Memory Sync:** Update `memory/PROJECT_STATE.md`, `memory/MILESTONES.md`, and prepend `[BB-XXX]` to `memory/BLACKBOX.md` when behavior or architecture changes.

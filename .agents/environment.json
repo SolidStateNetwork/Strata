@@ -1,0 +1,12 @@
+{
+  "version": 1,
+  "project": "SolidStateNetwork/Strata",
+  "license": "GPL-3.0-only",
+  "targets": ["linux", "windows"],
+  "tooling": {
+    "nodeMinVersion": 22,
+    "rustEdition": "2024",
+    "tauriMajor": 2,
+    "scriptRuntime": "node"
+  }
+}

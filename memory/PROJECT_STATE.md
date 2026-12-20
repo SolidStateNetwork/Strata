@@ -22,7 +22,7 @@
 
 | Module ID | Component | Path / Scope | Description | Status |
 | :--- | :--- | :--- | :--- | :---: |
-| **`ARCH-LEXICON`** | **Architecture & AI Lexicon** | `architecture/`, `memory/`, `AGENTS.md` | Full specifications (`00`–`04`), roadmap, blackbox, 100% English standalone standard & CI guardrails | 🟢 `READY` |
+| **`ARCH-LEXICON`** | **Architecture & AI Lexicon** | `architecture/`, `memory/`, `.agents/`, `AGENTS.md` | Multi-OS Governance v2, scoped rules, clean-room Node.js `.mjs` gates, Tauri CSP hardening & Linux/Windows CI matrix | 🟢 `READY` |
 | **`UI-SHELL`** | **Modern Desktop Cockpit** | `src/components/layout/` | 3-column layout, dark theme, sidebar, storage usage bars & policy inspector drawer | 🟢 `READY` |
 | **`UI-EXPLORER`** | **Visual Folder Tree & 3-Mode Switch** | `src/components/explorer/`, `modes/` | Selective sync tree, mode switcher (`Stream` \| `Hybrid Pin` \| `Full Mirror`), status badges | 🟢 `READY` |
 | **`CORE-RCD`** | **Rclone RC Daemon Controller** | `src-tauri/src/engine/` | Persistent `rclone rcd` JSON-RPC client (Unix socket / authenticated loopback) | ⚪ `PLANNED (M2)` |
