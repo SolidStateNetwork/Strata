@@ -1,7 +1,7 @@
 {
   "project": "SolidStateNetwork/Strata",
   "provider": "higgsfield",
-  "totalCreditsSpent": 0,
+  "totalCreditsSpent": 2.5,
   "assets": [
     {
       "slot": "app-icon-vector-master",
@@ -52,6 +52,56 @@
       "resolution": "1200x460",
       "credits": 0,
       "targetFile": "assets/readme/architecture.svg"
+    },
+    {
+      "slot": "app-icon-tactile-master",
+      "model": "nano-banana-3",
+      "prompt": "Minimalist isometric desktop application icon showing three stacked precision-milled horizontal strata slabs floating with crisp separation: top slab brushed dark graphite aluminum (#272B33) with a thin pale highlight edge, middle slab machined anodized amber copper (#F59E0B to #D97706) with a subtle warm bevel reflection, bottom slab solid matte obsidian slate (#1B1E23) with a tiny copper alignment tick. Industrial product photography lighting, clean soft contact shadow, centered composition, sharp geometric chamfered edges, Background: Transparent. Negative: no purple neon, no indigo gradients, no sparkle icons, no stock glass orbs, no text, no watermark.",
+      "references": [],
+      "format": "png",
+      "resolution": "1024x1024",
+      "credits": 0.5,
+      "targetFile": "assets/source/app-icon-tactile-master.png"
+    },
+    {
+      "slot": "mode-stream-drive",
+      "model": "nano-banana-3",
+      "prompt": "Minimalist technical isometric illustration of a featherlight virtual cloud drive module made of matte obsidian slate (#141619) and brushed silver-graphite aluminum plates suspended cleanly above an ultra-thin recessed amber copper data seam (#D97706). Represents on-demand zero-disk streaming storage. Clean studio lighting, crisp architectural geometry, zero text labels, Background: Transparent. Negative: no purple neon, no indigo gradients, no cartoon clouds, no sparkle icons, no glass orbs, no watermark.",
+      "references": [],
+      "format": "webp",
+      "resolution": "1152x864",
+      "credits": 0.5,
+      "targetFile": "assets/onboarding/mode-stream-drive.webp"
+    },
+    {
+      "slot": "mode-hybrid-pin",
+      "model": "nano-banana-3",
+      "prompt": "Minimalist technical isometric illustration of three stacked translucent-graphite architectural strata plates where the central layer is physically locked downward by a precision machined copper pin (#B45309 to #F59E0B). Represents hybrid smart pinning of selected cloud folders for offline access. Crisp industrial design render, matte textures, sharp shadows, zero text, Background: Transparent. Negative: no purple neon, no indigo gradients, no pushpin emoji style, no sparkle icons, no glass orbs, no watermark.",
+      "references": [],
+      "format": "webp",
+      "resolution": "1152x864",
+      "credits": 0.5,
+      "targetFile": "assets/onboarding/mode-hybrid-pin.webp"
+    },
+    {
+      "slot": "mode-mirror-local",
+      "model": "nano-banana-3",
+      "prompt": "Minimalist technical isometric illustration of two matching precision-machined matte graphite SSD storage blocks (#1B1E23) connected in balanced parallel alignment by a slim anodized amber copper bridge (#F59E0B). Represents real-time bi-directional offline folder mirroring. Clean neutral studio lighting, crisp bevels, zero text, Background: Transparent. Negative: no purple neon, no indigo gradients, no glowing arrows, no sparkle icons, no glass orbs, no watermark.",
+      "references": [],
+      "format": "webp",
+      "resolution": "1152x864",
+      "credits": 0.5,
+      "targetFile": "assets/onboarding/mode-mirror-local.webp"
+    },
+    {
+      "slot": "vault-crypt-shield",
+      "model": "nano-banana-3",
+      "prompt": "Minimalist industrial isometric emblem of an anodized dark obsidian (#0C0D0F to #141619) modular security vault enclosure sealed by a recessed machined copper locking seam (#B45309 to #F59E0B) with subtle brushed aluminum edges. Represents zero-knowledge client-side encrypted storage. Centered composition, crisp tactile lighting, zero text or numbers, Background: Transparent. Negative: no purple neon, no indigo gradients, no glowing Matrix code, no sparkle icons, no stock glass orbs, no watermark.",
+      "references": [],
+      "format": "webp",
+      "resolution": "1024x1024",
+      "credits": 0.5,
+      "targetFile": "assets/onboarding/vault-crypt-shield.webp"
     }
   ]
 }

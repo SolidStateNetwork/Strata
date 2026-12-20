@@ -34,6 +34,19 @@
 
 ## 📜 Chronological Engineering Log (Newest First)
 
+### [BB-012] 2026-12-20 22:40 (UTC) — [BRAND-ASSETS / ARCH-LEXICON] Execute Approved 5-Slot Higgsfield Nano Banana 3 Concept Pass (2.5 / 52 Credits)
+- **Actor:** Antigravity AI (Brand & Asset Execution Engineer)
+- **Type:** `UI` | `ARCHITECTURE`
+- **Affected Modules:** `BRAND-ASSETS`, `ARCH-LEXICON`
+- **Goal / Context:** Execute the project-lead-approved 5-slot Higgsfield `nano_banana_3` concept pass (`52`-credit cap), verify true alpha transparency across both `#FAFAFA` (Paper Light) and `#0C0D0F` (Obsidian Dark), optimize onboarding/vault cutouts to `.webp` (`<= 250 KB`), and record exact credit accounting.
+- **Steps Performed:**
+  1. Generated all 5 `1K` transparent concepts via Higgsfield MCP `nano_banana_3` (`output_format: png`, `background: transparent`, `use_case: info_ui`) using exact verbatim prompts from `assets/HIGGSFIELD_SHOTLIST.md` Section 3 (`5 x 0.5` = `2.5` credits total; `0` background removals, `0` retries, `0` upscales).
+  2. Verified native alpha transparency on all 5 raw PNGs (`corner_alpha_mean`: `0.00` to `1.08`, zero-alpha coverage `56.7%` to `67.5%`) and audited side-by-side composites on `#FAFAFA` and `#0C0D0F`.
+  3. Saved `assets/source/app-icon-tactile-master.png` (`1024x1024`, `1696.9 KB`) and encoded all 4 onboarding/vault cutouts via `cwebp -q 90 -alpha_q 100 -m 6 -sharp_yuv`: `mode-stream-drive.webp` (`122.9 KB`), `mode-hybrid-pin.webp` (`57.4 KB`), `mode-mirror-local.webp` (`60.3 KB`), `vault-crypt-shield.webp` (`65.0 KB`).
+  4. Retained `assets/brand/strata-icon.svg` and the existing `src-tauri/icons/` bundle unchanged for crisp `16px` to `32px` dark-taskbar legibility and 1:1 parity with `StrataMark` and `assets/readme/hero.svg`; preserved `app-icon-tactile-master.png` as the high-resolution tactile source master.
+  5. Updated `assets/manifest.json` (`totalCreditsSpent: 2.5`), `assets/HIGGSFIELD_SHOTLIST.md` (`EXECUTED` + Section 5 summary), `.agents/scripts/verify-lexicon-completeness.mjs` (`REQUIRED_FILES` expanded to `61` entries), `README.md` (`2.5 credits spent`), `memory/PROJECT_STATE.md`, and `memory/MILESTONES.md` (`M1.6`).
+- **Verification:** Verified locally with `npm run verify:all`, `node scripts/ui-verify.mjs --allow-no-browser`, `python3 .agents/skills/beautify-github-readme/scripts/audit_readme.py README.md`, and `npm run manager:audit`; full headless-Chrome `ui:verify` and multi-OS Rust `cargo fmt`/`clippy`/`test` run in GitHub Actions CI (`ubuntu-24.04` and `windows-latest`) on the PR.
+
 ### [BB-011] 2026-12-20 21:36 (UTC) — [ARCH-LEXICON / BRAND-ASSETS] Read-Only Enterprise DevOps Manager Skill/CLI & Approved 52-Credit Higgsfield Shotlist
 - **Actor:** Antigravity AI (DevOps Governance Engineer)
 - **Type:** `ARCHITECTURE` | `RELEASE`

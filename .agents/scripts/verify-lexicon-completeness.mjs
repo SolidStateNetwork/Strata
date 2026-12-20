@@ -58,6 +58,11 @@ const REQUIRED_FILES = [
   "assets/readme/architecture.svg",
   "assets/readme/cockpit-dark.png",
   "assets/readme/cockpit-light.png",
+  "assets/source/app-icon-tactile-master.png",
+  "assets/onboarding/mode-stream-drive.webp",
+  "assets/onboarding/mode-hybrid-pin.webp",
+  "assets/onboarding/mode-mirror-local.webp",
+  "assets/onboarding/vault-crypt-shield.webp",
   "scripts/manager-status.mjs",
   ".agents/skills/strata-devops-manager/SKILL.md",
 ];
