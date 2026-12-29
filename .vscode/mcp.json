@@ -1,0 +1,9 @@
+{
+  "servers": {
+    "ssn-memory": {
+      "type": "stdio",
+      "command": ".blood-bin/ssn-memory-mcp",
+      "args": []
+    }
+  }
+}

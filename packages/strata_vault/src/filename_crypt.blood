@@ -1,0 +1,204 @@
+namespace strata_vault
+
+priv const FN_ENC_INFO: str = "SVFN1:enc"
+priv const FN_SIV_INFO: str = "SVFN1:siv"
+priv const FN_IV_PREFIX: str = "SVFN1:iv"
+priv const FN_SEG_AAD: str = "SVFN1:seg"
+priv const FN_SIV_LEN: u64 = 12
+priv const FN_MIN_RAW_LEN: u64 = 28
+
+priv fn validate_plain_segment(seg: str) fails { VaultError } {
+    let bytes = std.bytes.of_str(seg)
+    if bytes.len() == 0 {
+        fail VaultError.InvalidConfig
+    }
+    if seg == "." || seg == ".." {
+        fail VaultError.InvalidConfig
+    }
+    for i in 0..bytes.len() {
+        let b = bytes[i]
+        if b == 47u8 || b == 92u8 || b == 0u8 {
+            fail VaultError.InvalidConfig
+        }
+    }
+}
+
+priv fn validate_encoded_segment(seg: str) fails { VaultError } {
+    let bytes = std.bytes.of_str(seg)
+    if bytes.len() == 0 {
+        fail VaultError.InvalidConfig
+    }
+    for i in 0..bytes.len() {
+        let b = bytes[i]
+        let is_lower = b >= 97u8 && b <= 122u8
+        let is_digit = b >= 50u8 && b <= 55u8
+        if !is_lower && !is_digit {
+            fail VaultError.InvalidConfig
+        }
+    }
+}
+
+priv fn derive_siv_nonce(siv_key: [u8; 32], plain: [u8]) -> [u8; 12] needs { VaultCrypto } {
+    let msg = std.bytes.Bytes.with_capacity(FN_IV_PREFIX.len() + plain.len())
+    msg.push_str(FN_IV_PREFIX)
+    msg.push_bytes(plain)
+    let mac = VaultCrypto.hmac_sha256(siv_key, msg.view_of())
+    let nonce = [0u8; 12]
+    for i in 0..12 {
+        nonce[i] = mac[i]
+    }
+    nonce
+}
+
+priv fn ascii_lower_str(s: str) -> str {
+    let src = std.bytes.of_str(s)
+    let out = Vec.zeroed_u8(src.len())
+    for i in 0..src.len() {
+        let b = src[i]
+        out[i] = if b >= 65u8 && b <= 90u8 { b + 32u8 } else { b }
+    }
+    out.into_str() ?? s
+}
+
+priv fn ascii_upper_bytes(s: str) -> Vec<u8> {
+    let src = std.bytes.of_str(s)
+    let out = Vec.zeroed_u8(src.len())
+    for i in 0..src.len() {
+        let b = src[i]
+        out[i] = if b >= 97u8 && b <= 122u8 { b - 32u8 } else { b }
+    }
+    out
+}
+
+priv fn split_path_segments(path: str) -> Vec<str> fails { VaultError } {
+    let bytes = std.bytes.of_str(path)
+    if bytes.len() == 0 {
+        fail VaultError.InvalidConfig
+    }
+    let parts = Vec.new<str>()
+    let cur = std.bytes.Bytes.new()
+    for i in 0..bytes.len() {
+        let b = bytes[i]
+        if b == 47u8 {
+            if cur.len() == 0 {
+                fail VaultError.InvalidConfig
+            }
+            let s_res = try { cur.to_str()? }
+            let s = match s_res {
+                .Ok(v) => v,
+                .Err(_) => fail VaultError.InvalidConfig,
+            }
+            parts.push(move s)
+            cur.clear()
+        } else if b == 92u8 || b == 0u8 {
+            fail VaultError.InvalidConfig
+        } else {
+            cur.push_byte(b)
+        }
+    }
+    if cur.len() == 0 {
+        fail VaultError.InvalidConfig
+    }
+    let last_res = try { cur.to_str()? }
+    let last = match last_res {
+        .Ok(v) => v,
+        .Err(_) => fail VaultError.InvalidConfig,
+    }
+    parts.push(move last)
+    parts
+}
+
+/// Deterministically encrypts a single path segment using SIV + AEAD + lowercase Base32 (no pad).
+pub fn encrypt_segment(key: [u8; 32], segment: str) -> str needs { VaultCrypto } fails { VaultError } {
+    validate_plain_segment(segment)?
+    let enc_key = VaultCrypto.hmac_sha256(key, std.bytes.of_str(FN_ENC_INFO))
+    let siv_key = VaultCrypto.hmac_sha256(key, std.bytes.of_str(FN_SIV_INFO))
+    let plain = std.bytes.of_str(segment)
+    let nonce = derive_siv_nonce(siv_key, plain)
+    let sealed_res = try {
+        VaultCrypto.seal_aead(enc_key, nonce, std.bytes.of_str(FN_SEG_AAD), plain)?
+    }
+    std.mem.volatile_zero(mut enc_key)
+    std.mem.volatile_zero(mut siv_key)
+    let sealed = match sealed_res {
+        .Ok(v) => v,
+        .Err(e) => fail e,
+    }
+    let raw = std.bytes.Bytes.with_capacity(FN_SIV_LEN + sealed.len())
+    raw.push_bytes(nonce)
+    raw.push_bytes(sealed)
+    let b32 = std.enc.base32_str(raw.view_of(), std.enc.Base32.StandardNoPad)
+    ascii_lower_str(b32)
+}
+
+/// Decrypts and authenticates a single Base32-encoded path segment, verifying its synthetic IV.
+pub fn decrypt_segment(key: [u8; 32], encoded: str) -> str needs { VaultCrypto } fails { VaultError } {
+    validate_encoded_segment(encoded)?
+    let upper = ascii_upper_bytes(encoded)
+    let raw_res = try { std.enc.base32_decode_vec(upper, std.enc.Base32.StandardNoPad)? }
+    let raw = match raw_res {
+        .Ok(v) => v,
+        .Err(_) => fail VaultError.InvalidConfig,
+    }
+    if raw.len() < FN_MIN_RAW_LEN {
+        fail VaultError.Truncated
+    }
+    let nonce = [0u8; 12]
+    for i in 0..12 {
+        nonce[i] = raw[i]
+    }
+    let enc_key = VaultCrypto.hmac_sha256(key, std.bytes.of_str(FN_ENC_INFO))
+    let siv_key = VaultCrypto.hmac_sha256(key, std.bytes.of_str(FN_SIV_INFO))
+    let plain_res = try {
+        VaultCrypto.open_aead(enc_key, nonce, std.bytes.of_str(FN_SEG_AAD), raw[FN_SIV_LEN..raw.len()])?
+    }
+    std.mem.volatile_zero(mut enc_key)
+    let plain = match plain_res {
+        .Ok(v) => v,
+        .Err(e) => {
+            std.mem.volatile_zero(mut siv_key)
+            fail e
+        }
+    }
+    let expected_nonce = derive_siv_nonce(siv_key, plain)
+    std.mem.volatile_zero(mut siv_key)
+    if !std.crypto.ct_eq_fixed(expected_nonce, nonce) {
+        plain.zeroize()
+        fail VaultError.AuthFailed
+    }
+    let str_res = try { plain.into_str()? }
+    let decoded = match str_res {
+        .Ok(s) => s,
+        .Err(_) => fail VaultError.AuthFailed,
+    }
+    validate_plain_segment(decoded)?
+    decoded
+}
+
+/// Deterministically encrypts a relative `/`-separated path while preserving `/` separators.
+pub fn encrypt_path(key: [u8; 32], path: str) -> str needs { VaultCrypto } fails { VaultError } {
+    let parts = split_path_segments(path)?
+    let out = std.bytes.Bytes.new()
+    for i in 0..parts.len() {
+        if i > 0 {
+            out.push_byte(47u8)
+        }
+        let enc = encrypt_segment(key, parts[i])?
+        out.push_str(enc)
+    }
+    out.into_str() ?? ""
+}
+
+/// Decrypts a relative `/`-separated encrypted path while rejecting empty, `.`, or `..` segments.
+pub fn decrypt_path(key: [u8; 32], path: str) -> str needs { VaultCrypto } fails { VaultError } {
+    let parts = split_path_segments(path)?
+    let out = std.bytes.Bytes.new()
+    for i in 0..parts.len() {
+        if i > 0 {
+            out.push_byte(47u8)
+        }
+        let dec = decrypt_segment(key, parts[i])?
+        out.push_str(dec)
+    }
+    out.into_str() ?? ""
+}

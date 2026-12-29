@@ -1,0 +1,241 @@
+namespace strata_engine
+
+priv fn block_data_path(cache_dir: str, remote_id: str, rel_path: str, block_index: u64) -> str {
+    let key_hash: str = sha256_hex("${remote_id}:${rel_path}")
+    join_path(cache_dir, "${remote_id}/${key_hash}_${block_index}.blk")
+}
+
+priv fn effective_block_size(cfg: VfsCacheConfig) -> u64 {
+    if cfg.block_size == 0u64 { 65_536u64 } else { cfg.block_size }
+}
+
+/// Fetches a single cached plaintext block or downloads it from `CloudBackend`.
+priv fn load_or_fetch_block(
+    mut db: StateDb,
+    cache_dir: str,
+    remote_id: str,
+    rel_path: str,
+    remote_path: str,
+    block_index: u64,
+    total_size: u64,
+    cfg: VfsCacheConfig,
+    vault: Option<VaultSession>,
+    pinned: bool,
+    now_unix: i64,
+) -> Vec<u8> needs { strata_providers.CloudBackend, strata_vault.VaultCrypto, std.sys.Fs } fails { EngineError } {
+    let bsz: u64 = effective_block_size(cfg)
+    match db.get_vfs_block(remote_id, rel_path, block_index)? {
+        .Some(rec) => {
+            let exists: bool = file_exists(rec.data_path)?
+            if exists {
+                db.touch_vfs_block(remote_id, rel_path, block_index, now_unix)?
+                if pinned && !rec.pinned {
+                    db.upsert_vfs_block(VfsBlockRecord {
+                        remote_id: rec.remote_id.clone(), rel_path: rec.rel_path.clone(), block_index: rec.block_index,
+                        size_bytes: rec.size_bytes, pinned: true, last_access_unix: now_unix, data_path: rec.data_path.clone(),
+                    })?
+                }
+                return read_local_file(rec.data_path)?
+            }
+        },
+        .None => (),
+    }
+    let block_data: Vec<u8> = match vault {
+        .Some(_) => {
+            let full_end: u64 = if total_size > 0u64 { total_size - 1u64 } else { 0u64 }
+            let sealed: Vec<u8> = try {
+                strata_providers.CloudBackend.read_range(remote_path, strata_providers.ByteRange { start: 0u64, end_inclusive: full_end })?
+            } catch { _ => fail EngineError.Provider { detail: "read_range failed: ${remote_path}" } }
+            let plain: Vec<u8> = open_if_vault(sealed.view_of(), vault)?
+            let b_start: u64 = block_index * bsz
+            if b_start >= plain.len() { return [] }
+            let b_end: u64 = if b_start + bsz < plain.len() { b_start + bsz } else { plain.len() }
+            let slice_out: Vec<u8> = []
+            slice_out.push_bytes(plain.view_of()[b_start..b_end])
+            slice_out
+        },
+        .None => {
+            let b_start: u64 = block_index * bsz
+            if b_start >= total_size { return [] }
+            let b_end_excl: u64 = if b_start + bsz < total_size { b_start + bsz } else { total_size }
+            let rng: strata_providers.ByteRange = strata_providers.ByteRange { start: b_start, end_inclusive: b_end_excl - 1u64 }
+            try { strata_providers.CloudBackend.read_range(remote_path, rng)? }
+            catch { _ => fail EngineError.Provider { detail: "read_range failed: ${remote_path}" } }
+        },
+    }
+    let path: str = block_data_path(cache_dir, remote_id, rel_path, block_index)
+    write_local_file(path, block_data.view_of())?
+    db.upsert_vfs_block(VfsBlockRecord {
+        remote_id: remote_id.clone(), rel_path: rel_path.clone(), block_index, size_bytes: block_data.len(),
+        pinned, last_access_unix: now_unix, data_path: path,
+    })?
+    block_data
+}
+
+/// Reads `[start, start + len)` through the sparse block cache over `CloudBackend`.
+pub fn read_cached_range(
+    mut db: StateDb,
+    cache_dir: str,
+    remote_id: str,
+    rel_path: str,
+    start: u64,
+    len: u64,
+    config: VfsCacheConfig,
+    vault: Option<VaultSession>,
+    now_unix: i64,
+) -> Vec<u8> needs { strata_providers.CloudBackend, strata_vault.VaultCrypto, std.sys.Fs } fails { EngineError } {
+    if len == 0u64 { return [] }
+    let rpath: str = encode_remote_path(rel_path, vault)?
+    let obj: strata_providers.RemoteObject = try {
+        strata_providers.CloudBackend.stat_object(rpath)?
+    } catch { _ => fail EngineError.NotFound { detail: "remote object not found: ${rel_path}" } }
+    let bsz: u64 = effective_block_size(config)
+    let first_blk: u64 = start / bsz
+    let last_blk: u64 = (start + len - 1u64) / bsz
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(len)
+    let idx: u64 = first_blk
+    while idx <= last_blk {
+        let blk: Vec<u8> = load_or_fetch_block(mut db, cache_dir, remote_id, rel_path, rpath, idx, obj.size_bytes, config, vault, false, now_unix)?
+        if blk.len() == 0u64 { break }
+        let blk_origin: u64 = idx * bsz
+        let copy_lo: u64 = if start > blk_origin { start - blk_origin } else { 0u64 }
+        let req_end: u64 = start + len
+        let blk_limit: u64 = blk_origin + blk.len()
+        let copy_end_abs: u64 = if req_end < blk_limit { req_end } else { blk_limit }
+        if copy_end_abs > blk_origin + copy_lo {
+            out.push_bytes(blk.view_of()[copy_lo..(copy_end_abs - blk_origin)])
+        }
+        idx += 1u64
+    }
+    out.into_vec()
+}
+
+/// Writes an object directly through to `CloudBackend` and populates sparse cache blocks.
+pub fn write_through_object(
+    mut db: StateDb,
+    cache_dir: str,
+    remote_id: str,
+    rel_path: str,
+    data: [u8],
+    config: VfsCacheConfig,
+    vault: Option<VaultSession>,
+    now_unix: i64,
+) -> strata_providers.RemoteObject needs { strata_providers.CloudBackend, strata_vault.VaultCrypto, std.sys.Fs } fails { EngineError } {
+    let rpath: str = encode_remote_path(rel_path, vault)?
+    let payload: Vec<u8> = seal_if_vault(data, vault)?
+    let stored: strata_providers.RemoteObject = try {
+        strata_providers.CloudBackend.write_object(rpath, payload.view_of())?
+    } catch { _ => fail EngineError.Provider { detail: "write_object failed: ${rel_path}" } }
+    let bsz: u64 = effective_block_size(config)
+    let offset: u64 = 0u64
+    let idx: u64 = 0u64
+    while offset < data.len {
+        let take: u64 = if data.len - offset > bsz { bsz } else { data.len - offset }
+        let path: str = block_data_path(cache_dir, remote_id, rel_path, idx)
+        write_local_file(path, data[offset..(offset + take)])?
+        db.upsert_vfs_block(VfsBlockRecord {
+            remote_id: remote_id.clone(), rel_path: rel_path.clone(), block_index: idx, size_bytes: take,
+            pinned: config.mode is .Full, last_access_unix: now_unix, data_path: path,
+        })?
+        offset += take
+        idx += 1u64
+    }
+    stored
+}
+
+/// Downloads and pins all blocks for files under `folder_prefix` for offline availability.
+pub fn pin_folder_offline(
+    mut db: StateDb,
+    cache_dir: str,
+    remote_id: str,
+    folder_prefix: str,
+    config: VfsCacheConfig,
+    vault: Option<VaultSession>,
+    now_unix: i64,
+) -> u64 needs { strata_providers.CloudBackend, strata_vault.VaultCrypto, std.sys.Fs } fails { EngineError } {
+    let objs: Vec<strata_providers.RemoteObject> = try {
+        strata_providers.CloudBackend.list_objects("")?
+    } catch { _ => fail EngineError.Provider { detail: "list_objects failed during pin" } }
+    let bsz: u64 = effective_block_size(config)
+    let pinned_blocks: u64 = 0u64
+    let i: u64 = 0u64
+    while i < objs.len() {
+        let obj: strata_providers.RemoteObject = objs[i]
+        if !obj.is_dir {
+            let logical: str = decode_remote_path(obj.path, vault)?
+            if folder_prefix.len == 0u64 || std.text.starts_with(logical, folder_prefix) {
+                let count: u64 = if obj.size_bytes == 0u64 { 0u64 } else { (obj.size_bytes + bsz - 1u64) / bsz }
+                let idx: u64 = 0u64
+                while idx < count {
+                    let _ = load_or_fetch_block(mut db, cache_dir, remote_id, logical, obj.path, idx, obj.size_bytes, config, vault, true, now_unix)?
+                    pinned_blocks += 1u64
+                    idx += 1u64
+                }
+            }
+        }
+        i += 1u64
+    }
+    pinned_blocks
+}
+
+/// Unpins all cached blocks under `folder_prefix` so they become eligible for LRU eviction.
+pub fn unpin_folder(mut db: StateDb, remote_id: str, folder_prefix: str) -> u64 needs { std.sys.Fs } fails { EngineError } {
+    db.set_vfs_pinned_prefix(remote_id, folder_prefix, false)?
+}
+
+/// Evicts oldest unpinned cached blocks until total cache usage is at or below `quota_bytes`.
+pub fn evict_lru_to_quota(mut db: StateDb, quota_bytes: u64) -> u64 needs { std.sys.Fs } fails { EngineError } {
+    let blocks: Vec<VfsBlockRecord> = db.list_vfs_blocks_lru()?
+    let total: u64 = 0u64
+    let i: u64 = 0u64
+    while i < blocks.len() { total += blocks[i].size_bytes; i += 1u64 }
+    let evicted: u64 = 0u64
+    let j: u64 = 0u64
+    while j < blocks.len() && total > quota_bytes {
+        let b: VfsBlockRecord = blocks[j]
+        if !b.pinned {
+            remove_if_exists(b.data_path)?
+            db.delete_vfs_block(b.remote_id, b.rel_path, b.block_index)?
+            total = if total >= b.size_bytes { total - b.size_bytes } else { 0u64 }
+            evicted += b.size_bytes
+        }
+        j += 1u64
+    }
+    evicted
+}
+
+/// Purges all cached blocks and metadata rows for a single remote.
+pub fn purge_remote_cache(mut db: StateDb, remote_id: str) -> u64 needs { std.sys.Fs } fails { EngineError } {
+    let blocks: Vec<VfsBlockRecord> = db.list_vfs_blocks_lru()?
+    let removed: u64 = 0u64
+    let i: u64 = 0u64
+    while i < blocks.len() {
+        let b: VfsBlockRecord = blocks[i]
+        if b.remote_id == remote_id {
+            remove_if_exists(b.data_path)?
+            removed += b.size_bytes
+        }
+        i += 1u64
+    }
+    db.delete_remote_vfs_blocks(remote_id)?
+    removed
+}
+
+/// Purges all cached blocks and metadata rows across all remotes.
+pub fn purge_all_cache(mut db: StateDb) -> u64 needs { std.sys.Fs } fails { EngineError } {
+    let blocks: Vec<VfsBlockRecord> = db.list_vfs_blocks_lru()?
+    let removed: u64 = 0u64
+    let i: u64 = 0u64
+    while i < blocks.len() {
+        remove_if_exists(blocks[i].data_path)?
+        removed += blocks[i].size_bytes
+        i += 1u64
+    }
+    db.delete_all_vfs_blocks()?
+    removed
+}
+
+/// Returns total bytes currently tracked in the sparse VFS block cache.
+pub fn cache_usage_bytes(mut db: StateDb) -> u64 needs { std.sys.Fs } fails { EngineError } {
+    db.total_vfs_bytes()?
+}

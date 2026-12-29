@@ -1,0 +1,252 @@
+/// Pure-Blood WebDAV (RFC 4918) request builders and multistatus XML parser.
+namespace strata_providers
+
+/// WebDAV HTTP methods used by Nextcloud, ownCloud, and Storage Share remotes.
+@derive(std.Eq, std.Show, Copy)
+pub enum WebDavMethod {
+    Propfind,
+    Mkcol,
+    Get,
+    Put,
+    Move,
+    Delete,
+}
+
+/// Wire name for a WebDAV HTTP method.
+pub fn WebDavMethod.name(m: WebDavMethod) -> str {
+    match m {
+        .Propfind => "PROPFIND",
+        .Mkcol => "MKCOL",
+        .Get => "GET",
+        .Put => "PUT",
+        .Move => "MOVE",
+        .Delete => "DELETE",
+    }
+}
+
+/// Declarative WebDAV HTTP request description ready for execution by a transport layer.
+@derive(std.Eq, std.Show)
+pub struct WebDavRequestSpec {
+    pub method: WebDavMethod,
+    pub method_name: str,
+    pub url: str,
+    pub headers: Vec<(str, str)>,
+    pub body: str,
+}
+
+/// Returns the canonical RFC 4918 `PROPFIND` XML body requesting Strata object properties.
+pub fn build_propfind_body() -> str {
+    "<?xml version=\"1.0\" encoding=\"utf-8\"?><d:propfind xmlns:d=\"DAV:\"><d:prop><d:displayname/><d:getcontentlength/><d:getetag/><d:getlastmodified/><d:resourcetype/></d:prop></d:propfind>"
+}
+
+/// Joins a WebDAV base URL and remote path with normalized slashes and percent-encoded segments.
+pub fn build_webdav_url(base_url: str, remote_path: str) -> str {
+    let base: str = std.text.trim_end(base_url)
+    let base_bytes: [u8] = base
+    let b_end: u64 = base_bytes.len
+    while b_end > 0u64 && base_bytes[b_end - 1u64] == '/' {
+        b_end -= 1u64
+    }
+    let clean_base: str = std.text.from_utf8_lossy(base_bytes[0u64..b_end])
+    let rel: str = normalize_remote_path(remote_path)
+    if rel.len == 0u64 {
+        "${clean_base}/"
+    } else {
+        let enc: str = encode_uri_path(rel)
+        "${clean_base}/${enc}"
+    }
+}
+
+/// Builds a `PROPFIND` request spec with the requested RFC 4918 `Depth` header (`"0"` or `"1"`).
+pub fn build_propfind_request(base_url: str, path: str, depth: str) -> WebDavRequestSpec {
+    let d: str = if depth.len == 0u64 { "1" } else { depth }
+    WebDavRequestSpec {
+        method: .Propfind,
+        method_name: WebDavMethod.name(.Propfind),
+        url: build_webdav_url(base_url, path),
+        headers: [
+            ("Depth", d.clone()),
+            ("Content-Type", "application/xml; charset=utf-8"),
+        ],
+        body: build_propfind_body(),
+    }
+}
+
+/// Builds a `MKCOL` request spec to create a remote directory collection.
+pub fn build_mkcol_request(base_url: str, path: str) -> WebDavRequestSpec {
+    WebDavRequestSpec {
+        method: .Mkcol,
+        method_name: WebDavMethod.name(.Mkcol),
+        url: build_webdav_url(base_url, path),
+        headers: [],
+        body: "",
+    }
+}
+
+/// Builds a `GET` request spec with an inclusive HTTP `Range` header.
+pub fn build_get_range_request(base_url: str, path: str, range: ByteRange) -> WebDavRequestSpec {
+    WebDavRequestSpec {
+        method: .Get,
+        method_name: WebDavMethod.name(.Get),
+        url: build_webdav_url(base_url, path),
+        headers: [("Range", range.to_http_header())],
+        body: "",
+    }
+}
+
+/// Builds a `PUT` request spec for uploading object bytes.
+pub fn build_put_request(base_url: str, path: str, content_type: str) -> WebDavRequestSpec {
+    let ct: str = if content_type.len == 0u64 { "application/octet-stream" } else { content_type }
+    WebDavRequestSpec {
+        method: .Put,
+        method_name: WebDavMethod.name(.Put),
+        url: build_webdav_url(base_url, path),
+        headers: [("Content-Type", ct.clone())],
+        body: "",
+    }
+}
+
+/// Builds a `MOVE` request spec with RFC 4918 `Destination` and `Overwrite` headers.
+pub fn build_move_request(
+    base_url: str,
+    src_path: str,
+    dst_path: str,
+    overwrite: bool,
+) -> WebDavRequestSpec {
+    let ow: str = if overwrite { "T" } else { "F" }
+    WebDavRequestSpec {
+        method: .Move,
+        method_name: WebDavMethod.name(.Move),
+        url: build_webdav_url(base_url, src_path),
+        headers: [
+            ("Destination", build_webdav_url(base_url, dst_path)),
+            ("Overwrite", ow),
+        ],
+        body: "",
+    }
+}
+
+/// Builds a `DELETE` request spec for removing a file or collection.
+pub fn build_delete_request(base_url: str, path: str) -> WebDavRequestSpec {
+    WebDavRequestSpec {
+        method: .Delete,
+        method_name: WebDavMethod.name(.Delete),
+        url: build_webdav_url(base_url, path),
+        headers: [],
+        body: "",
+    }
+}
+
+/// Decodes percent-encoded WebDAV `href` paths, preserving raw text if malformed.
+priv fn decode_href(raw: str) -> str {
+    let out: str = ""
+    try {
+        std.url.decode_component(std.text.trim(raw), mut out)?
+        out
+    } catch {
+        std.Malformed { .. } => std.text.trim(raw),
+    }
+}
+
+/// Strips `root_prefix` from a decoded WebDAV href path and normalizes slashes.
+priv fn strip_webdav_root(href: str, root_prefix: str) -> str {
+    let clean_href: str = normalize_remote_path(decode_href(href))
+    let clean_root: str = normalize_remote_path(root_prefix)
+    if clean_root.len == 0u64 {
+        return clean_href
+    }
+    if clean_href == clean_root {
+        return ""
+    }
+    let prefix_with_slash: str = "${clean_root}/"
+    if std.text.starts_with(clean_href, prefix_with_slash) {
+        let hb: [u8] = clean_href
+        std.text.from_utf8_lossy(hb[prefix_with_slash.len..hb.len])
+    } else {
+        clean_href
+    }
+}
+
+/// Parses an RFC 4918 WebDAV `multistatus` XML document using `pkg/xml`.
+/// Matches local tag names regardless of namespace prefix (`d:`, `D:`, or unprefixed).
+pub fn parse_multistatus_xml(xml_body: str, root_prefix: str) -> Vec<RemoteObject> fails { ProviderError } {
+    let scanner: xml.Scanner = xml.Scanner.new()
+    scanner.push(xml_body)
+    scanner.finish()
+    let out: Vec<RemoteObject> = []
+    let in_response: bool = false
+    let in_resourcetype: bool = false
+    let cur_tag: str = ""
+    let cur_href: str = ""
+    let cur_size: u64 = 0u64
+    let cur_etag: str = ""
+    let cur_mtime: i64 = 0i64
+    let cur_is_dir: bool = false
+    loop {
+        let step: xml.Step = try {
+            scanner.next()?
+        } catch {
+            _ => fail ProviderError.InvalidResponse { detail: "malformed WebDAV multistatus XML" },
+        }
+        let buf: [u8] = scanner.buffer()
+        match step {
+            .Eof | .NeedMore => break,
+            .Token { token } => match token.kind {
+                .StartTag => {
+                    if token.named(buf, "response") {
+                        in_response = true
+                        in_resourcetype = false
+                        cur_href = ""; cur_size = 0u64; cur_etag = ""; cur_mtime = 0i64; cur_is_dir = false
+                    } else if in_response && token.named(buf, "resourcetype") {
+                        in_resourcetype = true
+                    } else if in_resourcetype && token.named(buf, "collection") {
+                        cur_is_dir = true
+                    } else if in_response {
+                        cur_tag = std.text.from_utf8_lossy(token.local(buf))
+                    }
+                },
+                .EmptyTag => {
+                    if in_resourcetype && token.named(buf, "collection") {
+                        cur_is_dir = true
+                    }
+                },
+                .Text | .Cdata => {
+                    if in_response {
+                        let text: str = xml.decode(token.content(buf))
+                        if cur_tag == "href" { cur_href = "${cur_href}${text}" }
+                        else if cur_tag == "getetag" { cur_etag = "${cur_etag}${text}" }
+                        else if cur_tag == "getlastmodified" {
+                            cur_mtime = parse_http_or_rfc3339_unix(text)
+                        } else if cur_tag == "getcontentlength" {
+                            cur_size = std.text.parse_u64(std.text.trim(text)) ?? 0u64
+                        }
+                    }
+                },
+                .EndTag => {
+                    if token.named(buf, "response") && in_response {
+                        let rel: str = strip_webdav_root(cur_href, root_prefix)
+                        let has_trailing_slash: bool = std.text.ends_with(std.text.trim(cur_href), "/")
+                        if rel.len > 0u64 {
+                            out.push(RemoteObject {
+                                path: rel,
+                                size_bytes: if cur_is_dir || has_trailing_slash { 0u64 } else { cur_size },
+                                etag: strip_quotes(cur_etag),
+                                mtime_unix: cur_mtime,
+                                is_dir: cur_is_dir || has_trailing_slash,
+                            })
+                        }
+                        in_response = false
+                        in_resourcetype = false
+                        cur_tag = ""
+                    } else if token.named(buf, "resourcetype") {
+                        in_resourcetype = false
+                    } else {
+                        cur_tag = ""
+                    }
+                },
+                _ => (),
+            },
+        }
+    }
+    out
+}

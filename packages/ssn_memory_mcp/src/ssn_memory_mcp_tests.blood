@@ -1,0 +1,51 @@
+namespace ssn_memory_mcp
+
+priv fn init_msg() -> str {
+    "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-11-25\",\"capabilities\":{},\"clientInfo\":{\"name\":\"test\",\"version\":\"1\"}}}\n"
+}
+
+test "memory_mcp SQLite WAL round-trip and secret/unicode rejection" {
+    provide { std.sys.SystemFs, std.sys.Clock.Live, std.sys.Stdio.Capture } {
+        let dir = "test-results/ssn-memory-mcp-test"
+        let db_path = "${dir}/memory.sqlite"
+        let _ = try std.sys.Fs.remove_tree(dir)
+
+        let secret_tok = std.text.concat("ghp_", "0123456789abcdefghijklmnopqrstuvwxyz")
+        let bidi = "\u{202E}"
+
+        std.sys.Stdio.Capture.feed_text(init_msg())
+        std.sys.Stdio.Capture.feed_text("{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}\n")
+        std.sys.Stdio.Capture.feed_text("{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/list\"}\n")
+        std.sys.Stdio.Capture.feed_text("{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"tools/call\",\"params\":{\"name\":\"memory_save\",\"arguments\":{\"namespace\":\"arch\",\"kind\":\"note\",\"title\":\"WAL\",\"content\":\"Pure Blood SQLite works\",\"tags\":\"db\"}}}\n")
+        std.sys.Stdio.Capture.feed_text("{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"tools/call\",\"params\":{\"name\":\"memory_search\",\"arguments\":{\"query\":\"Pure Blood\"}}}\n")
+        std.sys.Stdio.Capture.feed_text("{\"jsonrpc\":\"2.0\",\"id\":5,\"method\":\"tools/call\",\"params\":{\"name\":\"memory_read\",\"arguments\":{\"id\":1}}}\n")
+        std.sys.Stdio.Capture.feed_text("{\"jsonrpc\":\"2.0\",\"id\":6,\"method\":\"tools/call\",\"params\":{\"name\":\"instinct_upsert\",\"arguments\":{\"key\":\"k1\",\"scope\":\"global\",\"rule\":\"always validate\",\"confidence\":0.9,\"evidence\":\"test\"}}}\n")
+        std.sys.Stdio.Capture.feed_text("{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"tools/call\",\"params\":{\"name\":\"memory_doctor\",\"arguments\":{}}}\n")
+        std.sys.Stdio.Capture.feed_text("{\"jsonrpc\":\"2.0\",\"id\":8,\"method\":\"tools/call\",\"params\":{\"name\":\"memory_save\",\"arguments\":{\"title\":\"Bad\",\"content\":\"leak ${secret_tok}\"}}}\n")
+        std.sys.Stdio.Capture.feed_text("{\"jsonrpc\":\"2.0\",\"id\":9,\"method\":\"tools/call\",\"params\":{\"name\":\"memory_save\",\"arguments\":{\"title\":\"Bidi\",\"content\":\"bad ${bidi} text\"}}}\n")
+
+        let code = run_server(db_path)
+        assert code == 0u8
+        assert std.sys.Stdio.Capture.stderr_bytes().is_empty()
+
+        let out = std.sys.Stdio.Capture.stdout_text()?
+        assert out.contains("memory_save")
+        assert out.contains("instinct_upsert")
+        assert out.contains("\\\"id\\\":1")
+        assert out.contains("Pure Blood SQLite works")
+        assert out.contains("\\\"memories\\\":1")
+        assert out.contains("\\\"instincts\\\":1")
+        assert out.contains("wal")
+        assert out.contains("secret detected")
+        assert out.contains("unsafe Unicode detected")
+
+        let _ = try std.sys.Fs.remove_tree(dir)
+    }
+}
+
+test "validate_safe_text rejects secrets and Trojan Unicode" {
+    let tok = std.text.concat("sk-ant-", "abcdefghijklmnopqrstuvwxyz123456")
+    assert validate_safe_text("content", tok) is .Some(_)
+    assert validate_safe_text("content", "safe text \u{202E} hidden") is .Some(_)
+    assert validate_safe_text("content", "clean engineering note") is .None
+}

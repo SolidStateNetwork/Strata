@@ -1,0 +1,111 @@
+namespace ssn_blueprint
+
+test "seam cycle detection catches 2-node and 3-node cycles and accepts DAG" {
+    let dag: Vec<PackageInfo> = [
+        PackageInfo { name: "strata_core", rel_dir: "packages/strata_core", caps_raw: "[]", caps: [], local_deps: [] },
+        PackageInfo { name: "ssn_common", rel_dir: "packages/ssn_common", caps_raw: "[.Fs]", caps: [".Fs"], local_deps: [] },
+        PackageInfo { name: "ssn_blueprint", rel_dir: "packages/ssn_blueprint", caps_raw: "[.Fs]", caps: [".Fs"], local_deps: ["ssn_common"] }
+    ]
+    assert check_seam_invariants(dag).is_empty()
+
+    let cyc2: Vec<PackageInfo> = [
+        PackageInfo { name: "a", rel_dir: "packages/a", caps_raw: "[]", caps: [], local_deps: ["b"] },
+        PackageInfo { name: "b", rel_dir: "packages/b", caps_raw: "[]", caps: [], local_deps: ["a"] }
+    ]
+    assert !detect_dep_cycles(cyc2).is_empty()
+
+    let cyc3: Vec<PackageInfo> = [
+        PackageInfo { name: "a", rel_dir: "packages/a", caps_raw: "[]", caps: [], local_deps: ["b"] },
+        PackageInfo { name: "b", rel_dir: "packages/b", caps_raw: "[]", caps: [], local_deps: ["c"] },
+        PackageInfo { name: "c", rel_dir: "packages/c", caps_raw: "[]", caps: [], local_deps: ["a"] }
+    ]
+    assert !detect_dep_cycles(cyc3).is_empty()
+
+    let bad_core: Vec<PackageInfo> = [
+        PackageInfo { name: "strata_core", rel_dir: "packages/strata_core", caps_raw: "[.Net]", caps: [".Net"], local_deps: [] }
+    ]
+    assert !check_seam_invariants(bad_core).is_empty()
+
+    let bad_common: Vec<PackageInfo> = [
+        PackageInfo { name: "ssn_common", rel_dir: "packages/ssn_common", caps_raw: "[.Process]", caps: [".Process"], local_deps: [] }
+    ]
+    assert !check_seam_invariants(bad_common).is_empty()
+}
+
+test "workflow YAML validator rejects unpinned SHAs, missing persist-credentials, and PR head checkout" {
+    let sha = "3d3c42e5aac5ba805825da76410c181273ba90b1"
+    let good = "on: push\njobs:\n  t:\n    steps:\n      - uses: actions/checkout@${sha}\n        with:\n          persist-credentials: false\n"
+    assert validate_workflow_yaml("ci.yml", good).is_empty()
+
+    let unpinned = "steps:\n  - uses: actions/checkout@v4\n    with:\n      persist-credentials: false\n"
+    assert !validate_workflow_yaml("ci.yml", unpinned).is_empty()
+
+    let no_persist = "steps:\n  - uses: actions/checkout@${sha}\n  - run: echo ok\n"
+    assert !validate_workflow_yaml("ci.yml", no_persist).is_empty()
+
+    let prt = "on: pull_request_target\nsteps:\n  - uses: actions/checkout@${sha}\n    with:\n      persist-credentials: false\n      ref: $${{ github.event.pull_request.head.sha }}\n"
+    assert !validate_workflow_yaml("ci.yml", prt).is_empty()
+}
+
+test "credits parity, UX validator, zero-legacy check, and SHA-256 hex" {
+    let m_ok = "{\"totalCreditsSpent\":2.5,\"assets\":[{\"credits\":0},{\"credits\":1.5},{\"credits\":1.0}]}"
+    assert check_manifest_credits_parity(m_ok) is .None
+    let m_bad = "{\"totalCreditsSpent\":9.0,\"assets\":[{\"credits\":2.5}]}"
+    assert check_manifest_credits_parity(m_bad) is .Some(_)
+
+    let bad_ext = std.text.concat("src/foo.", "rs")
+    assert !check_zero_legacy_files([bad_ext]).is_empty()
+    assert check_zero_legacy_files(["packages/strata_core/src/lib.blood"]).is_empty()
+
+    let h = sha256_hex("abc")
+    assert h == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+}
+
+test "eval-routing BM25F picks exact skill for synthetic skill docs" {
+    let skills: Vec<SkillDoc> = [
+        SkillDoc {
+            name: "blood-lang",
+            desc: "Blood v0.0.26 syntax packages modules tests",
+            name_tokens: ["blood", "lang", "blood-lang"],
+            desc_tokens: ["blood", "syntax", "packages", "modules", "tests"],
+        },
+        SkillDoc {
+            name: "ssn-security",
+            desc: "security audit vulnerability review SHA pinning cryptography",
+            name_tokens: ["ssn", "security", "ssn-security"],
+            desc_tokens: ["security", "audit", "vulnerability", "sha", "pinning", "cryptography"],
+        }
+    ]
+    assert pick_best_skill(skills, "security audit SHA pinning") == "ssn-security"
+    assert pick_best_skill(skills, "Blood v0.0.26 syntax modules") == "blood-lang"
+}
+
+test "init, doctor, and clean preserve canonical .agents and LICENSE" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess } {
+        let root = "test-results/ssn-blueprint-init-test"
+        let _ = try std.sys.Fs.remove_tree(root)
+        let _ = try std.sys.Fs.make_dir_all("${root}/.agents/stacks")
+        let _ = try std.sys.Fs.make_dir_all("${root}/.agents/agents")
+        let _ = try std.sys.Fs.make_dir_all("${root}/.agents/rules")
+        let _ = try std.sys.Fs.make_dir_all("${root}/.agents/skills/demo-skill")
+        let _ = try std.sys.Fs.write_atomic("${root}/LICENSE", "MIT License\nSolidStateNetwork\n")
+        let _ = try std.sys.Fs.write_atomic("${root}/.agents/stacks/blood.md", "# Blood Stack\n")
+        let _ = try std.sys.Fs.write_atomic("${root}/.agents/rules/blood-multi-os-engine.md", "# Rule\n")
+        let _ = try std.sys.Fs.write_atomic("${root}/.agents/agents/ssn-explorer.md", "---\nname: ssn-explorer\ndescription: \"Explore\"\ntier: fast\ntools: read\n---\n")
+        let _ = try std.sys.Fs.write_atomic("${root}/.agents/skills/demo-skill/SKILL.md", "---\nname: demo-skill\ndescription: \"Demo\"\nlicense: MIT\ninvocation: user\n---\n")
+
+        let ir = run_init(root)
+        assert ir.ok
+        assert (std.sys.Fs.exists("${root}/.agents/install-state.json") catch { std.sys.IoError { .. } => false })
+        assert (std.sys.Fs.exists("${root}/.claude/skills/demo-skill/SKILL.md") catch { std.sys.IoError { .. } => false })
+        let mirrored = ssn_common.read_text_safe("${root}/.claude/skills/demo-skill/SKILL.md").unwrap_or("")
+        assert mirrored.contains("disable-model-invocation: true")
+
+        let cr = run_clean(root)
+        assert cr.ok
+        assert !(std.sys.Fs.exists("${root}/.claude/skills") catch { std.sys.IoError { .. } => false })
+        assert (std.sys.Fs.exists("${root}/.agents/rules/blood-multi-os-engine.md") catch { std.sys.IoError { .. } => false })
+        assert (std.sys.Fs.exists("${root}/LICENSE") catch { std.sys.IoError { .. } => false })
+        let _ = try std.sys.Fs.remove_tree(root)
+    }
+}

@@ -1,0 +1,87 @@
+namespace ssn_ui_audit
+
+priv fn make_fake_png(size: u64) -> std.bytes.Bytes {
+    let b = std.bytes.Bytes.new()
+    b.push_byte(0x89u8)
+    b.push_byte(0x50u8)
+    b.push_byte(0x4Eu8)
+    b.push_byte(0x47u8)
+    b.push_byte(0x0Du8)
+    b.push_byte(0x0Au8)
+    b.push_byte(0x1Au8)
+    b.push_byte(0x0Au8)
+    while b.len() < size {
+        b.push_byte(0u8)
+    }
+    b
+}
+
+test "PNG signature detection rejects invalid or short buffers" {
+    let valid = make_fake_png(16u64)
+    assert has_png_signature(valid.view_of())
+    let bad = std.bytes.Bytes.new()
+    bad.push_str("NOTAPNG!")
+    assert !has_png_signature(bad.view_of())
+    let short_buf = std.bytes.Bytes.new()
+    short_buf.push_byte(0x89u8)
+    assert !has_png_signature(short_buf.view_of())
+}
+
+test "validate_audit_dir passes on 12 valid PNGs and catches bad summary or PNG" {
+    provide { std.sys.SystemFs } {
+        let dir = "test-results/ssn-ui-audit-unit"
+        let _ = try std.sys.Fs.remove_tree(dir)
+        let _ = try std.sys.Fs.make_dir_all(dir)
+        let good_png = make_fake_png(2048u64)
+        let i: u64 = 1
+        while i <= 12u64 {
+            let _ = try std.sys.Fs.write_atomic("${dir}/render-${i}.png", good_png.view_of())
+            i = i + 1
+        }
+        let _ = try std.sys.Fs.write_atomic("${dir}/summary.json", "{\"ok\":true,\"renders\":12}\n")
+        let ok_rep = validate_audit_dir(dir)
+        assert ok_rep.ok
+        assert ok_rep.renders == 12u64
+        assert ok_rep.png_count == 12u64
+
+        let _ = try std.sys.Fs.write_atomic("${dir}/summary.json", "{\"ok\":true,\"renders\":11}\n")
+        assert !validate_audit_dir(dir).ok
+
+        let _ = try std.sys.Fs.write_atomic("${dir}/summary.json", "{\"ok\":true,\"renders\":12}\n")
+        let tiny = make_fake_png(256u64)
+        let _ = try std.sys.Fs.write_atomic("${dir}/render-1.png", tiny.view_of())
+        assert !validate_audit_dir(dir).ok
+
+        let _ = try std.sys.Fs.remove_tree(dir)
+    }
+}
+
+test "validate_loopback_host_origin enforces loopback-only guard" {
+    assert validate_loopback_host_origin("127.0.0.1:4123", "")
+    assert validate_loopback_host_origin("127.0.0.1:4123", "http://127.0.0.1:4123")
+    assert validate_loopback_host_origin("localhost:8080", "http://localhost:8080")
+    assert validate_loopback_host_origin("[::1]:9000", "http://[::1]:9000")
+
+    assert !validate_loopback_host_origin("evil.com:4123", "")
+    assert !validate_loopback_host_origin("127.0.0.1.evil.com:4123", "")
+    assert !validate_loopback_host_origin("127.0.0.1:4123", "https://evil.com")
+    assert !validate_loopback_host_origin("127.0.0.1:4123", "http://user@127.0.0.1:4123")
+    assert !validate_loopback_host_origin("127.0.0.1:99999", "")
+    assert !validate_loopback_host_origin("127.0.0.1:4123/path", "")
+}
+
+test "render_architecture_svg is deterministic and zero-CDN" {
+    let nodes: Vec<GraphNode> = [
+        GraphNode { name: "strata_core", is_product: true, caps_label: "[]", deps: [] },
+        GraphNode { name: "ssn_common", is_product: false, caps_label: "[.Fs]", deps: [] },
+        GraphNode { name: "ssn_ui_audit", is_product: false, caps_label: "[.Fs, .Net]", deps: ["strata_core", "ssn_common"] }
+    ]
+    let s1 = render_architecture_svg(nodes)
+    let s2 = render_architecture_svg(nodes)
+    assert s1 == s2
+    assert s1.starts_with("<svg ")
+    assert s1.contains("strata_core")
+    assert s1.contains("ssn_ui_audit")
+    assert !s1.contains("https://")
+    assert !s1.contains("cdn.")
+}

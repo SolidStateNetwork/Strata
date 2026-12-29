@@ -1,0 +1,191 @@
+namespace ssn_common
+
+priv fn valid_ux_fixture() -> str {
+    let b = std.text.Builder.new()
+    b.push_line("---")
+    b.push_line("title: \"Sample UX\"")
+    b.push_line("version: \"1.0\"")
+    b.push_line("---")
+    let i: u64 = 0
+    while i < 12 {
+        b.push_line("## ${i}. Section ${i}")
+        if i == 6 {
+            b.push_line("| View | Loading | Empty | Error | Populated |")
+            b.push_line("| --- | --- | --- | --- | --- |")
+            b.push_line("| Main | spinner | none | retry | rows |")
+        } else {
+            b.push_line("Content.")
+        }
+        i = i + 1
+    }
+    b.finish()
+}
+
+test "paths helpers and glob matching" {
+    assert to_posix("a\\b\\c.txt") == "a/b/c.txt"
+    assert join_path("src", "lib.blood") == "src/lib.blood"
+    assert join_path("", "a\\b") == "a/b"
+    assert has_ext("main.blood", "blood")
+    assert has_ext("main.blood", ".blood")
+    assert !has_ext("main.blood", "md")
+    assert file_basename("packages/ssn_common/src/lib.blood") == "lib.blood"
+    assert file_dirname("packages/ssn_common/src/lib.blood") == "packages/ssn_common/src"
+    assert count_lines("") == 0u64
+    assert count_lines("a\nb\n") == 2u64
+    assert count_lines("a\nb") == 2u64
+    assert has_crlf("a\r\nb")
+    assert !has_crlf("a\nb")
+    assert is_ignored_dir(".git")
+    assert is_ignored_dir(".blood-bin")
+    assert is_ignored_dir("node_modules")
+    assert !is_ignored_dir("src")
+    assert matches_glob("src/a/b.blood", "src/**/*.blood")
+    assert matches_glob("src/b.blood", "src/**/*.blood")
+    assert matches_glob("a/b/c.txt", "**/*.txt")
+    assert matches_glob("file.txt", "*.txt")
+    assert !matches_glob("dir/file.txt", "*.txt")
+    assert matches_glob("ab", "a?")
+    assert !matches_glob("a/", "a?")
+    assert matches_glob("exact.md", "exact.md")
+}
+
+test "paths read_text_safe and walk_files" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.Clock.Live } {
+        let base = join_path(std.sys.temp_dir(), "ssn_common_test_${std.sys.Clock.now()}")
+        let sub = join_path(base, "sub")
+        let ign = join_path(base, ".git")
+        std.sys.Fs.make_dir_all(sub) catch { _ => assert false }
+        std.sys.Fs.make_dir_all(ign) catch { _ => assert false }
+        let f_txt = join_path(sub, "hello.txt")
+        let f_bin = join_path(base, "bin.dat")
+        let f_emp = join_path(base, "empty.txt")
+        let f_ign = join_path(ign, "config")
+        let txt_bytes: Vec<u8> = []
+        txt_bytes.push_str("hello blood\n")
+        std.sys.Fs.write(f_txt, txt_bytes) catch { _ => assert false }
+        let bin_bytes: Vec<u8> = [65u8, 0u8, 66u8]
+        std.sys.Fs.write(f_bin, bin_bytes) catch { _ => assert false }
+        let emp_bytes: Vec<u8> = []
+        std.sys.Fs.write(f_emp, emp_bytes) catch { _ => assert false }
+        let ign_bytes: Vec<u8> = []
+        ign_bytes.push_str("ignored")
+        std.sys.Fs.write(f_ign, ign_bytes) catch { _ => assert false }
+        assert read_text_safe(f_txt) is .Some(t) && t == "hello blood\n"
+        assert read_text_safe(f_bin) is .None
+        assert read_text_safe(f_emp) is .None
+        let walked = walk_files(base)
+        assert walked.len() == 3u64
+        assert walked[0] == "bin.dat"
+        assert walked[1] == "empty.txt"
+        assert walked[2] == "sub/hello.txt"
+        std.sys.Fs.remove_tree(base) catch { _ => assert false }
+    }
+}
+
+test "parsers frontmatter valid and negative cases" {
+    let ok_doc = "---\ntitle: \"Strata: v1\"\nsingle: 'a: b'\nsummary: >\n  line one\n  line two\ntags: [core, blood]\nitems:\n  - alpha\n  - beta\n---\n# Body\n"
+    let r = parse_frontmatter_strict(ok_doc)
+    assert r.ok
+    assert fm_get(r, "title") is .Some(v) && v == "Strata: v1"
+    assert fm_get(r, "single") is .Some(v) && v == "a: b"
+    assert fm_get(r, "summary") is .Some(v) && v == "line one line two"
+    assert fm_get(r, "tags") is .Some(v) && v == "core, blood"
+    assert fm_get(r, "items") is .Some(v) && v == "alpha, beta"
+    assert r.body == "# Body"
+    assert !parse_frontmatter_strict("no frontmatter").ok
+    assert !parse_frontmatter_strict("---\na: 1\n").ok
+    assert !parse_frontmatter_strict("---\na: 1\na: 2\n---\n").ok
+    assert !parse_frontmatter_strict("---\ndescription: |\n  text\n---\n").ok
+    assert !parse_frontmatter_strict("---\ndescription: foo: bar\n---\n").ok
+    let nested_ok = "---\nshell_budget:\n  desktop_viewport: 1320\n  collapse_priority:\n    - panel: \"right_panel\"\n      below_px: 1180\n    - panel: \"left_nav\"\n      below_px: 1024\n---\n# OK\n"
+    assert parse_frontmatter_strict(nested_ok).ok
+    assert !parse_frontmatter_strict("---\nmeta:\n  x: 1\n  x: 2\n---\n").ok
+    assert !parse_frontmatter_strict("---\nmeta:\n  description: |\n    text\n---\n").ok
+    assert !parse_frontmatter_strict("---\nmeta:\n  note: foo: bar\n---\n").ok
+    assert !parse_frontmatter_strict("---\nmeta:\n  orphan text\n---\n").ok
+    assert !parse_frontmatter_strict("---\nmeta:\n  - panel: \"a\"\n    panel: \"b\"\n---\n").ok
+}
+
+test "parsers json validation and duplicate keys" {
+    assert validate_json_no_duplicates("{\"a\": 1, \"b\": [true, false, null, \"x\"], \"c\": {\"a\": 2}}").len() == 0u64
+    assert validate_json_no_duplicates("{\"a\": 1, \"a\": 2}").len() > 0u64
+    assert validate_json_no_duplicates("{\"nested\": {\"k\": 1, \"k\": 2}}").len() > 0u64
+    assert validate_json_no_duplicates("{\"a\": [1, 2}").len() > 0u64
+    assert validate_json_no_duplicates("{\"a\": \"unterminated").len() > 0u64
+    assert validate_json_no_duplicates("{\"a\": 1} extra").len() > 0u64
+    assert validate_json_no_duplicates("").len() > 0u64
+}
+
+test "hygiene secrets unicode paths and stubs" {
+    let tok_gh = std.text.concat("ghp", "_0123456789abcdefghij")
+    assert scan_secrets("token=${tok_gh}").len() > 0u64
+    let tok_sk = std.text.concat("sk", "-ant-0123456789abcdef")
+    assert scan_secrets("key=${tok_sk}").len() > 0u64
+    let tok_aws = std.text.concat("AK", "IA0123456789ABCDEF")
+    assert scan_secrets(tok_aws).len() > 0u64
+    let pem = std.text.concat("-----BEGIN ", "RSA PRIVATE KEY-----")
+    assert scan_secrets(pem).len() > 0u64
+    let db = std.text.concat("postgres://admin", ":secret123@db.internal/app")
+    assert scan_secrets(db).len() > 0u64
+    assert scan_secrets("clean plain text").len() == 0u64
+
+    let bidi = std.text.from_scalar(0x202Eu32)
+    assert scan_unicode_safety("abc${bidi}def").len() > 0u64
+    let tag = std.text.from_scalar(0xE0041u32)
+    assert scan_unicode_safety("a${tag}b").len() > 0u64
+    let bom = std.text.from_scalar(0xFEFFu32)
+    assert scan_unicode_safety("x${bom}y").len() > 0u64
+    assert scan_unicode_safety("${bom}start").len() == 0u64
+    let zwsp = std.text.from_scalar(0x200Bu32)
+    assert scan_unicode_safety("a${zwsp}b").len() > 0u64
+    let zwj = std.text.from_scalar(0x200Du32)
+    assert scan_unicode_safety("a${zwj}b").len() > 0u64
+    let rocket = std.text.from_scalar(0x1F680u32)
+    assert scan_unicode_safety("${rocket}${zwj}${rocket}").len() == 0u64
+
+    let dash = std.text.from_scalar(0x2014u32)
+    assert has_em_dash("a${dash}b")
+    assert !has_em_dash("a-b")
+    assert has_cjk(std.text.from_scalar(0x4E2Du32))
+    assert !has_cjk("Strata")
+    assert has_merge_conflict("<<<<<<< HEAD\nx\n=======\ny\n>>>>>>> b", false)
+    assert !has_merge_conflict("Title\n=======\n", true)
+
+    let bad_home = std.text.concat("/", std.text.concat("home", "/alice/code"))
+    let ok_home = std.text.concat("/", std.text.concat("home", "/user/code"))
+    let bad_win = std.text.concat("C:\\", std.text.concat("Users", "\\bob\\src"))
+    assert scan_personal_paths(bad_home).len() == 1u64
+    assert scan_personal_paths(ok_home).len() == 0u64
+    assert scan_personal_paths(bad_win).len() == 1u64
+
+    let stub = std.text.concat("TO", "DO")
+    assert scan_code_stubs(stub).len() == 1u64
+    let rep = scan_text_hygiene("clean\nline\n", false, true, 10u64)
+    assert rep.errors.len() == 0u64 && rep.warnings.len() == 0u64
+}
+
+test "ux_validator valid and missing state" {
+    let ok = validate_ux_document(valid_ux_fixture())
+    assert ok.ok
+    assert ok.sections_found == 12u64
+    let bad = "---\ntitle: \"Bad\"\n---\n## 0. A\n## 6. States\n| Loading | Empty | Error |\n| --- | --- | --- |\n| x | y | z |\n"
+    let r = validate_ux_document(bad)
+    assert !r.ok
+    assert r.errors.len() >= 2u64
+}
+
+test "dev_profile and role contract validation" {
+    let agents = "## 4. Verify\n- skip\n## 5. Dev profile\n- `quick-test`: `blood check`\n- `full-test`: `blood test`\n- `merge-gate`: `blood lint`\n- `high-risk`: `workspace.blood`, `package.lock`\n- `file-limit`: `300`\n"
+    let prof = parse_dev_profile(agents)
+    assert prof.quick_test == "blood check"
+    assert prof.full_test == "blood test"
+    assert prof.merge_gate == "blood lint"
+    assert prof.high_risk.len() == 2u64
+    assert prof.file_limit == 300u64
+    let valid_glossary = "---\nrole: architect\nversion: \"1.0\"\n---\n## 1. Bounded Contexts & Ownership\n## 2. Canonical Domain Terms & Avoided Synonyms\n## 3. Layer & Entrypoint Seam Rules\n## 4. Rejected-Scope & Non-Goals Ledger\n"
+    assert validate_role_contract(".ai/06-domain-glossary.md", valid_glossary).len() == 0u64
+    let bad_glossary = "---\nrole: architect\n---\n## 1. Wrong\n"
+    assert validate_role_contract(".ai/06-domain-glossary.md", bad_glossary).len() > 0u64
+    let bad_pentest = "---\nrole: pentest\n---\n## 1. Scope\n"
+    assert validate_role_contract("docs/pentest.md", bad_pentest).len() > 0u64
+}

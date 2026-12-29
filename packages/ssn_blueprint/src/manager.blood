@@ -1,0 +1,132 @@
+namespace ssn_blueprint
+
+/// Structured output from the read-only DevOps Manager audit.
+pub struct ManagerReport {
+    pub ok: bool,
+    pub phase_line: str,
+    pub credits_spent: str,
+    pub latest_blackbox: str,
+    pub git_status: str,
+    pub git_log: str,
+    pub verify_errors: Vec<str>,
+}
+
+priv fn run_readonly(prog: str, args: Vec<str>, root: str) -> str needs { std.sys.Process } {
+    let cmd = std.sys.command(prog)
+    cmd.args = args.clone()
+    cmd.cwd = root.clone()
+    cmd.timeout_ns = 30_000_000_000u64
+    let out = std.sys.Process.run(cmd) catch {
+        std.sys.IoError { .. } | std.sys.Nonzero { .. } => return "",
+    }
+    std.text.trim(out.stdout)
+}
+
+priv fn extract_line_containing(raw: str, needle: str) -> str {
+    for line in ssn_common.split_lines_lf(raw) {
+        if line.contains(needle) {
+            return std.text.trim(line)
+        }
+    }
+    ""
+}
+
+priv fn is_blackbox_entry(line: str) -> bool {
+    if line.len() < 10 || ssn_common.slice_str(line, 0, 8) != "### [BB-" {
+        return false
+    }
+    let i: u64 = 8
+    while i < line.len() && std.text.is_ascii_digit(line.byte(i)) {
+        i = i + 1
+    }
+    i > 8 && i < line.len() && line.byte(i) == 93u8
+}
+
+priv fn extract_latest_blackbox(raw: str) -> str {
+    for line in ssn_common.split_lines_lf(raw) {
+        let t = std.text.trim(line)
+        if is_blackbox_entry(t) {
+            return t
+        }
+    }
+    ""
+}
+
+priv fn extract_credits(raw: str) -> str {
+    let idx = std.text.find(raw, "\"totalCreditsSpent\":") catch { std.NotFound {} => return "unknown" }
+    let i = idx + 20
+    while i < raw.len() && (raw.byte(i) == 32u8 || raw.byte(i) == 9u8) { i = i + 1 }
+    let start = i
+    while i < raw.len() && (std.text.is_ascii_digit(raw.byte(i)) || raw.byte(i) == 46u8) { i = i + 1 }
+    if i == start { "unknown" } else { ssn_common.slice_str(raw, start, i) }
+}
+
+/// Runs the read-only Pure-Blood DevOps Manager audit over memory docs, manifest, git state, and optional verification.
+pub fn run_manager(root: str, do_verify: bool) -> ManagerReport needs { std.sys.Fs, std.sys.Process } {
+    let ps = ssn_common.read_text_safe(ssn_common.join_path(root, "memory/PROJECT_STATE.md")).unwrap_or("")
+    let ms = ssn_common.read_text_safe(ssn_common.join_path(root, "memory/MILESTONES.md")).unwrap_or("")
+    let bb = ssn_common.read_text_safe(ssn_common.join_path(root, "memory/BLACKBOX.md")).unwrap_or("")
+    let am = ssn_common.read_text_safe(ssn_common.join_path(root, "assets/manifest.json")).unwrap_or("")
+    let _ = ms
+
+    let phase_line = extract_line_containing(ps, "Current Phase")
+    let credits = extract_credits(am)
+    let latest_bb = extract_latest_blackbox(bb)
+    let git_status = run_readonly("git", ["status", "--short"], root)
+    let git_log = run_readonly("git", ["log", "-n", "5", "--oneline"], root)
+    let verify_errors: Vec<str> = []
+
+    if do_verify {
+        let rep = run_verify(root)
+        for e in rep.errors {
+            verify_errors.push(e.clone())
+        }
+        let blood_bin = run_readonly("which", ["blood"], root)
+        if blood_bin.len() > 0 {
+            let chk = std.sys.command(blood_bin)
+            chk.args = ["check", "--all-errors"]
+            chk.cwd = root.clone()
+            chk.timeout_ns = 120_000_000_000u64
+            let run_ok = true
+            let _ = std.sys.Process.run(chk) catch {
+                std.sys.IoError { .. } | std.sys.Nonzero { .. } => {
+                    run_ok = false
+                    std.sys.Output {
+                        status: std.sys.Exit.Code(1),
+                        stdout: "",
+                        stderr: "",
+                        timed_out: false,
+                        elapsed_ms: 0u64,
+                    }
+                }
+            }
+            if !run_ok {
+                verify_errors.push("blood check --all-errors failed")
+            }
+        }
+    }
+    ManagerReport {
+        ok: verify_errors.is_empty(),
+        phase_line,
+        credits_spent: credits,
+        latest_blackbox: latest_bb,
+        git_status,
+        git_log,
+        verify_errors,
+    }
+}
+
+/// Formats a `ManagerReport` as compact JSON.
+pub fn format_manager_json(r: ManagerReport) -> str {
+    let ok_s = if r.ok { "true" } else { "false" }
+    let b = std.bytes.Bytes.new()
+    b.push_str("{\"ok\":${ok_s},\"phase\":\"${json_esc(r.phase_line)}\",\"creditsSpent\":\"${json_esc(r.credits_spent)}\",\"latestBlackbox\":\"${json_esc(r.latest_blackbox)}\",\"gitStatus\":\"${json_esc(r.git_status)}\",\"gitLog\":\"${json_esc(r.git_log)}\",\"verifyErrors\":[")
+    let i: u64 = 0
+    while i < r.verify_errors.len() {
+        if i > 0 { b.push_byte(44u8) }
+        b.push_str("\"${json_esc(r.verify_errors[i])}\"")
+        i = i + 1
+    }
+    b.push_str("]}\n")
+    b.into_str_lossy()
+}

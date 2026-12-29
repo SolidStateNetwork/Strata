@@ -1,0 +1,63 @@
+namespace ssn_common
+
+priv struct ScopedKey {
+    indent: u64,
+    key: str,
+}
+
+priv fn has_scoped_key(seen: Vec<ScopedKey>, indent: u64, key: str) -> bool {
+    for sk in seen {
+        if sk.indent == indent && sk.key == key { return true }
+    }
+    false
+}
+
+priv fn prune_scoped_keys(seen: Vec<ScopedKey>, min_indent: u64, inclusive: bool) -> Vec<ScopedKey> {
+    let out: Vec<ScopedKey> = []
+    for sk in seen {
+        let drop = if inclusive { sk.indent >= min_indent } else { sk.indent > min_indent }
+        if !drop { out.push(ScopedKey { indent: sk.indent, key: sk.key.clone() }) }
+    }
+    out
+}
+
+priv fn count_indent(line: str) -> (u64, bool) {
+    let i: u64 = 0
+    while i < line.len() {
+        let c = line.byte(i)
+        if c == 32u8 { i = i + 1; continue }
+        if c == 9u8 { return (i, true) }
+        break
+    }
+    (i, false)
+}
+
+priv fn parse_inline_scalar(key: str, rhs: str) -> (str, Option<str>) {
+    if rhs.byte(0) == 34u8 {
+        match unquote_double(rhs) {
+            .Some(s) => (s, .None),
+            .None => (rhs.clone(), .Some("unterminated double-quoted string for key '${key}'")),
+        }
+    } else if rhs.byte(0) == 39u8 {
+        match unquote_single(rhs) {
+            .Some(s) => (s, .None),
+            .None => (rhs.clone(), .Some("unterminated single-quoted string for key '${key}'")),
+        }
+    } else if rhs.byte(0) == 91u8 {
+        if rhs.len() < 2 || rhs.byte(rhs.len() - 1) != 93u8 {
+            return (rhs.clone(), .Some("unclosed inline list for key '${key}'"))
+        }
+        (std.text.trim(slice_str(rhs, 1, rhs.len() - 1)), .None)
+    } else {
+        let err: Option<str> = if rhs.contains(": ") { .Some("unquoted ': ' in frontmatter scalar for key '${key}'") } else { .None }
+        (rhs.clone(), err)
+    }
+}
+
+priv fn is_literal_block(rhs: str) -> bool {
+    rhs == "|" || rhs == "|-" || rhs == "|+"
+}
+
+priv fn is_folded_block(rhs: str) -> bool {
+    rhs == ">" || rhs == ">-" || rhs == ">+"
+}

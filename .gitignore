@@ -1,0 +1,61 @@
+# --- Blood Build Artifacts & Local Toolchain Wrappers ---
+.blood-bin/
+.blood/
+target/
+**/target/
+*.pdb
+
+# --- STRICT ZERO-SECRET & CREDENTIAL EXCLUSIONS ---
+.env
+.env.*
+!.env.example
+*.svcfg
+rclone.conf
+*rclone*.conf
+*.key
+*.pem
+*.p12
+*.pfx
+*.token
+*.secret
+secrets/
+vault/
+
+# --- Local VFS & Test Caches ---
+.strata-cache/
+.vfs-cache/
+tmp/
+temp/
+
+# --- Local Agent Mirrors, Asset Caches & Test Reports ---
+.claude/
+.cursor/skills/
+.higgsfield/
+test-results/
+playwright-report/
+blob-report/
+TASK.md
+tasks/*.local.md
+shots/
+.ai/.local/
+.agents/install-state.json
+.agents/rules/*
+!.agents/rules/blood-multi-os-engine.md
+!.agents/rules/blood-gpu-ui-craft.md
+.cursor/agents/
+.cursor/rules/stack-*.mdc
+.codex/
+.opencode/
+.github/agents/
+.github/instructions/
+
+# --- IDE & OS Files ---
+.vscode/*
+!.vscode/extensions.json
+!.vscode/mcp.json
+.idea/
+.DS_Store
+Thumbs.db
+*~
+*.swp
+*.swo

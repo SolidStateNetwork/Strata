@@ -1,0 +1,10 @@
+namespace ssn_common
+
+/// Returns the governance layer identifier for smoke checks.
+pub fn ssn_version() -> str {
+    "0.1.0"
+}
+
+test "ssn_common smoke" {
+    assert ssn_version() == "0.1.0"
+}

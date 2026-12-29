@@ -1,0 +1,44 @@
+namespace ssn_memory_mcp
+
+/// Runs the stdio JSON-RPC 2.0 MCP server loop without writing anything to stderr.
+pub fn run_server(db_path: str) -> u8 needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio } {
+    let catalog = build_catalog() catch {
+        mcp.Error { .. } => return 1u8
+    }
+    let cfg = mcp.Session.Config.new("ssn-memory", ssn_common.ssn_version())
+    let session = mcp.Session.new(move cfg, move catalog) catch {
+        mcp.Error { .. } => return 1u8
+    }
+    let runner = mcp.stdio.Runner.new()
+    loop {
+        let ev_opt = runner.next(mut session) catch {
+            mcp.stdio.Error { .. } => return 1u8
+        }
+        match move ev_opt {
+            .None => break,
+            .Some(.CallTool { call }) => {
+                let id = call.id
+                let result = dispatch_tool(db_path, call)
+                let _ = session.reply_tool(id, move result)
+            }
+            _ => {}
+        }
+    }
+    0u8
+}
+
+pub fn main() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Stdio } {
+    if std.sys.Env.arg(0u64) is .Some(arg0) {
+        if arg0 == "--help" || arg0 == "-h" {
+            let _ = try std.sys.Stdio.write_out("ssn-memory-mcp ${ssn_common.ssn_version()} (stdio JSON-RPC 2.0 MCP server)\n")
+            return 0u8
+        }
+        if arg0 == "--version" {
+            let _ = try std.sys.Stdio.write_out("ssn-memory-mcp ${ssn_common.ssn_version()}\n")
+            return 0u8
+        }
+    }
+    let root = std.sys.Env.var("SSN_MEMORY_ROOT").unwrap_or(".")
+    let db_path = resolve_db_path(root)
+    run_server(db_path)
+}

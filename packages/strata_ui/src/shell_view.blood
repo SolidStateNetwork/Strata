@@ -1,0 +1,190 @@
+namespace strata_ui
+
+/// Renders the left navigation sidebar (`260px`) with remotes, quota bars, and nav links.
+priv fn draw_sidebar(s: AppState, th: UiTheme, mut v: ui.View<Msg>) {
+    let st_side = panel_style(mut v, th.surface, th.border, 1.0, ui.Insets.all(12.0))
+    let st_brand = text_style(mut v, th.text_primary, 16.0)
+    let st_sub = text_style(mut v, th.text_primary, 12.0)
+    let st_muted = text_style(mut v, th.text_muted, 11.0)
+    let st_btn = btn_secondary(mut v, th)
+    let st_pri = btn_primary(mut v, th)
+    let st_card = card_style(mut v, th, 8.0)
+    let st_bar_bg = panel_style(mut v, th.elevated, th.border, 1.0, ui.Insets.zero())
+    let st_bar_fg = panel_style(mut v, th.accent, th.accent, 0.0, ui.Insets.zero())
+    let st_ok = badge_style(mut v, th.elevated, th.success, th.border)
+
+    v.col("sidebar", ui.Box { w: .Fixed { pt: 260.0 }, h: .Fill, gap: 10.0, style: st_side }) { mut v =>
+        v.row("brand_row", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+            v.rect("brand_mark", ui.Box { w: .Fixed { pt: 18.0 }, h: .Fixed { pt: 18.0 }, style: st_bar_fg })
+            v.text("brand_name", "Strata", st_brand)
+            v.space()
+            v.text("brand_ver", "0.1", st_muted)
+        }
+        v.text("nav_hdr", "NAVIGATION", st_muted)
+        let n_exp = if s.route == strata_core.AppRoute.Explorer { st_pri } else { st_btn }
+        let n_act = if s.route == strata_core.AppRoute.Activity { st_pri } else { st_btn }
+        let n_onb = if s.route == strata_core.AppRoute.Onboarding { st_pri } else { st_btn }
+        let n_set = if s.route == strata_core.AppRoute.Settings { st_pri } else { st_btn }
+        v.button_styled("nav_files", "Files", n_exp, Msg.Navigate { route: strata_core.AppRoute.Explorer })
+        v.button_styled("nav_act", "Activity (${s.transfers.len()})", n_act, Msg.Navigate { route: strata_core.AppRoute.Activity })
+        v.button_styled("nav_add", "Add Remote", n_onb, Msg.Navigate { route: strata_core.AppRoute.Onboarding })
+        v.button_styled("nav_set", "Settings", n_set, Msg.Navigate { route: strata_core.AppRoute.Settings })
+
+        v.text("rem_hdr", "REMOTES", st_muted)
+        let i: u64 = 0u64
+        while i < s.remotes.len() {
+            let rem = s.remotes[i]
+            let is_act = rem.id == s.active_remote_id
+            let card_st = if is_act { st_card } else { st_side }
+            let fill_w = if i == 0u64 { 142.0 } else if i == 1u64 { 88.0 } else { 112.0 }
+            let rid = rem.id.clone()
+            let mode_lbl = strata_core.storage_mode_label(rem.storage_mode)
+            v.col_ix(i, ui.Box { w: .Fill, h: .Hug, gap: 4.0, style: card_st }) { mut v =>
+                v.on_click(Msg.SelectRemote { id: rid })
+                v.row("rm_top", ui.Box { w: .Fill, h: .Hug, align: .Center }) { mut v =>
+                    v.text("rm_nm", rem.name, st_sub)
+                    v.space()
+                    v.text("rm_md", mode_lbl, st_muted)
+                }
+                v.row("rm_bar", ui.Box { w: .Fill, h: .Fixed { pt: 4.0 }, style: st_bar_bg }) { mut v =>
+                    v.rect("rm_fill", ui.Box { w: .Fixed { pt: fill_w }, h: .Fill, style: st_bar_fg })
+                }
+            }
+            i = i + 1u64
+        }
+        v.space()
+        v.text("eng_pill", s.engine_status, st_ok)
+    }
+}
+
+/// Renders the persistent top header bar (`48px`).
+priv fn draw_header(s: AppState, th: UiTheme, vw: f32, mut v: ui.View<Msg>) {
+    let rem = active_remote(s)
+    let st_hdr = panel_style(mut v, th.surface, th.border, 1.0, ui.Insets.xy(12.0, 8.0))
+    let st_title = text_style(mut v, th.text_primary, 13.0)
+    let st_muted = text_style(mut v, th.text_muted, 11.0)
+    let st_btn = btn_secondary(mut v, th)
+    let st_pri = btn_primary(mut v, th)
+    let route_name = match s.route {
+        strata_core.AppRoute.Explorer => "Files",
+        strata_core.AppRoute.Activity => "Activity",
+        strata_core.AppRoute.Onboarding => "Add Remote",
+        strata_core.AppRoute.Settings => "Settings",
+    }
+
+    v.row("header", ui.Box { w: .Fill, h: .Fixed { pt: 48.0 }, gap: 8.0, align: .Center, style: st_hdr }) { mut v =>
+        v.text("crumb", "Strata / ${rem.name} / ${route_name}", st_title)
+        v.space()
+        if vw >= 900.0 {
+            let m_st = if rem.storage_mode == strata_core.StorageMode.Stream { st_pri } else { st_btn }
+            let m_hy = if rem.storage_mode == strata_core.StorageMode.Hybrid { st_pri } else { st_btn }
+            let m_mi = if rem.storage_mode == strata_core.StorageMode.Mirror { st_pri } else { st_btn }
+            v.button_styled("md_stream", "Stream", m_st, Msg.SetStorageMode { mode: strata_core.StorageMode.Stream })
+            v.button_styled("md_hybrid", "Hybrid", m_hy, Msg.SetStorageMode { mode: strata_core.StorageMode.Hybrid })
+            v.button_styled("md_mirror", "Mirror", m_mi, Msg.SetStorageMode { mode: strata_core.StorageMode.Mirror })
+        }
+        let search_lbl = if std.text.len(s.search_query) > 0u64 { "Find: ${s.search_query}" } else { "Search" }
+        v.text("hdr_search", search_lbl, st_muted)
+        let theme_lbl = if th.is_dark { "Light" } else { "Dark" }
+        v.button_styled("btn_theme", theme_lbl, st_btn, Msg.ToggleTheme)
+        v.button_styled("btn_cmd", "Ctrl+K", st_btn, Msg.OpenOverlay { overlay: ActiveOverlay.CommandPalette })
+    }
+}
+
+/// Renders the collapsible bottom TransferHub with live bandwidth sparkline.
+priv fn draw_transfer_hub(s: AppState, th: UiTheme, mut v: ui.View<Msg>) {
+    let hub_h = if s.hub_expanded { 92.0 } else { 36.0 }
+    let st_hub = panel_style(mut v, th.surface, th.border, 1.0, ui.Insets.xy(12.0, 6.0))
+    let st_sub = text_style(mut v, th.text_primary, 11.0)
+    let st_muted = text_style(mut v, th.text_muted, 11.0)
+    let st_btn = btn_secondary(mut v, th)
+    let st_bar_fg = panel_style(mut v, th.accent, th.accent, 0.0, ui.Insets.zero())
+    let up = strata_core.format_bytes(.Some(s.telemetry.bytes_up_per_sec))
+    let dn = strata_core.format_bytes(.Some(s.telemetry.bytes_down_per_sec))
+    let state_txt = if s.transfers_paused { "Paused" } else { "Active" }
+
+    v.col("transfer_hub", ui.Box { w: .Fill, h: .Fixed { pt: hub_h }, gap: 6.0, style: st_hub }) { mut v =>
+        v.row("hub_top", ui.Box { w: .Fill, h: .Hug, gap: 10.0, align: .Center }) { mut v =>
+            v.text("hub_stat", "TransferHub: ${state_txt}  |  UP ${up}/s  DN ${dn}/s", st_sub)
+            v.text("hub_cnt", "Queue: ${s.transfers.len()}  Conflicts: ${s.conflicts.len()}", st_muted)
+            v.space()
+            let p_lbl = if s.transfers_paused { "Resume" } else { "Pause" }
+            v.button_styled("hub_pause", p_lbl, st_btn, Msg.TogglePauseTransfers)
+            let e_lbl = if s.hub_expanded { "Collapse" } else { "Expand" }
+            v.button_styled("hub_exp", e_lbl, st_btn, Msg.ToggleHub)
+        }
+        if s.hub_expanded {
+            v.row("hub_spark", ui.Box { w: .Fill, h: .Fixed { pt: 36.0 }, gap: 4.0, align: .End }) { mut v =>
+                let bi: u64 = 0u64
+                while bi < 12u64 {
+                    let bh = (s.bandwidth_kbps[bi].to_f32() / 1500.0) + 6.0
+                    let ch = if bh > 32.0 { 32.0 } else { bh }
+                    v.rect("hb_${bi}", ui.Box { w: .Fill, h: .Fixed { pt: ch }, style: st_bar_fg })
+                    bi = bi + 1u64
+                }
+            }
+        }
+    }
+}
+
+/// Root GPU UI composer for Strata across all 4 routes, 3 overlays, and responsive breakpoints.
+pub fn draw_app(s: AppState, mut v: ui.View<Msg>) {
+    let th = resolve_theme(s.theme)
+    let vp = v.vp()
+    let st_root = panel_style(mut v, th.canvas, th.border, 0.0, ui.Insets.zero())
+    let st_toast = panel_style(mut v, th.elevated, th.accent, 1.0, ui.Insets.xy(12.0, 6.0))
+    let st_toast_txt = text_style(mut v, th.text_primary, 12.0)
+    let st_btn = btn_secondary(mut v, th)
+
+    v.key(ui.KeyIn.Char { ch: 'k' }, ui.Mods { cmd: true }, Msg.OpenOverlay { overlay: ActiveOverlay.CommandPalette })
+    v.key(ui.KeyIn.Escape, ui.Mods {}, Msg.CloseOverlay)
+
+    v.stack("root", ui.Box { w: .Fill, h: .Fill, style: st_root }) { mut v =>
+        v.col("shell", ui.Box { w: .Fill, h: .Fill, gap: 0.0 }) { mut v =>
+            draw_header(s, th, vp.w, mut v)
+            v.row("body", ui.Box { w: .Fill, h: .Fill, gap: 0.0 }) { mut v =>
+                if sidebar_inline_open(vp.w) {
+                    draw_sidebar(s, th, mut v)
+                }
+                v.col("main", ui.Box { w: .Fill, h: .Fill, gap: 0.0 }) { mut v =>
+                    match s.route {
+                        strata_core.AppRoute.Explorer => draw_explorer(s, th, mut v),
+                        strata_core.AppRoute.Activity => draw_activity(s, th, mut v),
+                        strata_core.AppRoute.Onboarding => draw_onboarding(s, th, mut v),
+                        strata_core.AppRoute.Settings => draw_settings(s, th, mut v),
+                    }
+                }
+                if inspector_inline_open(s, vp.w) {
+                    draw_inspector_panel(s, th, false, mut v)
+                }
+            }
+            match s.toast_msg {
+                .Some(msg_text) => {
+                    v.row("toast", ui.Box { w: .Fill, h: .Fixed { pt: 36.0 }, gap: 10.0, align: .Center, style: st_toast }) { mut v =>
+                        v.text("toast_msg", msg_text, st_toast_txt)
+                        v.space()
+                        match s.undo_pin_rel_path {
+                            .Some(_) => v.button_styled("toast_undo", "Undo", st_btn, Msg.UndoLastPin),
+                            .None => {},
+                        }
+                        v.button_styled("toast_x", "Dismiss", st_btn, Msg.DismissToast)
+                    }
+                }
+                .None => {}
+            }
+            draw_transfer_hub(s, th, mut v)
+        }
+        match s.overlay {
+            ActiveOverlay.CommandPalette => draw_command_palette(s, th, mut v),
+            ActiveOverlay.ConflictModal => draw_conflict_modal(s, th, mut v),
+            ActiveOverlay.InspectorDrawer => {
+                if !inspector_inline_open(s, vp.w) {
+                    v.row("ins_overlay", ui.Box { w: .Fill, h: .Fill, justify: .End }) { mut v =>
+                        draw_inspector_panel(s, th, true, mut v)
+                    }
+                }
+            }
+            ActiveOverlay.None => {}
+        }
+    }
+}

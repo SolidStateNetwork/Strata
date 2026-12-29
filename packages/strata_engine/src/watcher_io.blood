@@ -1,0 +1,173 @@
+namespace strata_engine
+
+priv const HEX_DIGITS: [u8; 16] = [
+    48u8, 49u8, 50u8, 51u8, 52u8, 53u8, 54u8, 55u8,
+    56u8, 57u8, 97u8, 98u8, 99u8, 100u8, 101u8, 102u8,
+]
+
+/// Converts raw bytes to lowercase hexadecimal text.
+pub fn bytes_to_hex(data: [u8]) -> str {
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(data.len * 2u64)
+    let i: u64 = 0u64
+    while i < data.len {
+        let b: u8 = data[i]
+        out.push_byte(HEX_DIGITS[((b >> 4u8) & 15u8).to_u64()])
+        out.push_byte(HEX_DIGITS[(b & 15u8).to_u64()])
+        i += 1u64
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+/// Computes the lowercase SHA-256 hex digest of `data`.
+pub fn sha256_hex(data: [u8]) -> str {
+    let digest: [u8; 32] = std.crypto.sha256(data)
+    bytes_to_hex(digest)
+}
+
+/// Joins two path segments with a single `/` separator.
+pub fn join_path(base: str, rel: str) -> str {
+    if base.len == 0u64 { return rel.clone() }
+    if rel.len == 0u64 { return base.clone() }
+    if std.text.ends_with(base, "/") {
+        return "${base}${rel}"
+    }
+    "${base}/${rel}"
+}
+
+/// Returns the parent directory prefix of `path`, or empty string when none exists.
+pub fn parent_dir_of(path: str) -> str {
+    let b: [u8] = path
+    let i: u64 = b.len
+    while i > 0u64 {
+        let idx: u64 = i - 1u64
+        if b[idx] == '/' || b[idx] == '\\' {
+            if idx == 0u64 { return "/" }
+            return std.text.from_utf8_lossy(b[0u64..idx])
+        }
+        i = idx
+    }
+    ""
+}
+
+/// Ensures the parent directory of `path` exists on disk.
+pub fn ensure_parent_dir(path: str) needs { std.sys.Fs } fails { EngineError } {
+    let parent: str = parent_dir_of(path)
+    if parent.len == 0u64 || parent == "/" || parent == "." {
+        return
+    }
+    try { std.sys.Fs.make_dir_all(parent)? } catch { _ => fail EngineError.Io { detail: "make_dir_all failed: ${parent}" } }
+}
+
+/// Returns `true` if `path` exists, propagating unexpected filesystem errors.
+pub fn file_exists(path: str) -> bool needs { std.sys.Fs } fails { EngineError } {
+    try { std.sys.Fs.exists(path)? } catch { e => fail EngineError.Io { detail: "exists check failed (${path}): ${e}" } }
+}
+
+/// Removes `path` if it exists; ignores `NotFound` and propagates all other errors.
+pub fn remove_if_exists(path: str) needs { std.sys.Fs } fails { EngineError } {
+    try { std.sys.Fs.remove(path)? } catch {
+        e => {
+            if !(e.kind is .NotFound) {
+                fail EngineError.Io { detail: "remove failed (${path}): ${e}" }
+            }
+        }
+    }
+}
+
+/// Writes `data` to `path`, creating missing parent directories first.
+pub fn write_local_file(path: str, data: [u8]) needs { std.sys.Fs } fails { EngineError } {
+    ensure_parent_dir(path)?
+    let buf: Vec<u8> = []
+    buf.push_bytes(data)
+    try { std.sys.Fs.write(path, buf)? } catch { _ => fail EngineError.Io { detail: "write failed: ${path}" } }
+}
+
+/// Reads all bytes from `path`.
+pub fn read_local_file(path: str) -> Vec<u8> needs { std.sys.Fs } fails { EngineError } {
+    try { std.sys.Fs.read(path)? } catch { _ => fail EngineError.Io { detail: "read failed: ${path}" } }
+}
+
+/// Moves a local file into `<local_root>/.strata-archive/<ts>/<rel_path>` for soft deletion.
+pub fn archive_local_file(local_root: str, rel_path: str, now_unix: i64) needs { std.sys.Fs } fails { EngineError } {
+    let src: str = join_path(local_root, rel_path)
+    let dst: str = join_path(local_root, "${ARCHIVE_DIR_NAME}/${now_unix}/${rel_path}")
+    ensure_parent_dir(dst)?
+    try { std.sys.Fs.rename(src, dst)? } catch { _ => fail EngineError.Io { detail: "archive rename failed: ${rel_path}" } }
+}
+
+priv fn decode_os_path(p: std.path.OsPath) -> str fails { EngineError } {
+    try { p.to_str()? } catch { _ => fail EngineError.InvalidPath { detail: "non-UTF-8 filesystem path" } }
+}
+
+/// Scans `root_path` using `walk.Walk`, returning non-ignored regular file metadata.
+pub fn scan_local_files(
+    root_path: str,
+    ignore_patterns: [str],
+) -> Vec<strata_core.FileMeta> needs { std.sys.Fs } fails { EngineError } {
+    let out: Vec<strata_core.FileMeta> = []
+    if !file_exists(root_path)? { return out }
+    let opts: walk.Options = walk.Options.from_strs([root_path.clone()])
+    let opts_cfg: walk.Options = walk.Options {
+        roots: move opts.roots,
+        hidden: true,
+        no_ignore: true,
+        gitignore: walk.GitIgnorePolicy.Never,
+        max_depth: .None,
+        excludes: [],
+        enter_git: false,
+        sorted: true,
+        global_ignore: .None,
+    }
+    let w: walk.Walk = walk.Walk.new(move opts_cfg)
+    loop {
+        match w.next() {
+            .None => break,
+            .Some(entry) => {
+                if !(entry.kind is .File) { continue }
+                let rel_raw: str = decode_os_path(entry.rel)?
+                let rel: str = strata_providers.normalize_remote_path(rel_raw)
+                if rel.len == 0u64 { continue }
+                if !strata_core.validate_relative_path(rel) { continue }
+                if std.text.starts_with(rel, "${ARCHIVE_DIR_NAME}/") || rel == ARCHIVE_DIR_NAME { continue }
+                if strata_core.is_ignored(rel, ignore_patterns) { continue }
+                let abs_path: str = decode_os_path(entry.path)?
+                let data: Vec<u8> = read_local_file(abs_path)?
+                let st: std.sys.Stat = try { std.sys.Fs.stat(abs_path)? } catch { _ => fail EngineError.Io { detail: "stat failed: ${abs_path}" } }
+                let mtime_s: i64 = st.modified.ns / 1_000_000_000i64
+                let mtime_u: u64 = if mtime_s > 0i64 { mtime_s.to_u64() } else { 0u64 }
+                out.push(strata_core.FileMeta {
+                    path: rel,
+                    size_bytes: data.len(),
+                    mtime_unix: mtime_u,
+                    sha256_hex: sha256_hex(data.view_of()),
+                    is_dir: false,
+                })
+            }
+        }
+    }
+    out
+}
+
+/// Opens a live `pkg/watch` watcher on `root_path` with a `1500ms` coalesce window,
+/// verifies root attachment, reports watched directory count, and closes cleanly.
+pub fn probe_watch_root(root_path: str, ignore_patterns: [str]) -> u64 needs { std.sys.Fs } fails { EngineError } {
+    let ig: Vec<str> = []
+    let i: u64 = 0u64
+    while i < ignore_patterns.len {
+        ig.push(ignore_patterns[i].clone())
+        i += 1u64
+    }
+    let cfg: watch.Config = watch.Config {
+        ignore: move ig,
+        coalesce_ms: COALESCE_QUIET_MS,
+        gitignore: false,
+    }
+    let w: watch.Watch = try { watch.Watch.open(move cfg)? } catch { _ => fail EngineError.Io { detail: "watch.open failed" } }
+    let attached: Option<u32> = w.attach(root_path)
+    let count: u64 = match attached {
+        .Some(_) => w.count(),
+        .None => 0u64,
+    }
+    w.close()
+    count
+}

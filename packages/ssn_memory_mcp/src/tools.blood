@@ -1,0 +1,188 @@
+namespace ssn_memory_mcp
+
+@derive(std.Json)
+pub struct SaveArgs {
+    pub r#namespace: Option<str> = .None,
+    pub kind: Option<str> = .None,
+    pub title: str,
+    pub content: str,
+    pub tags: Option<str> = .None,
+}
+
+@derive(std.Json)
+pub struct SearchArgs {
+    pub query: str,
+    pub r#namespace: Option<str> = .None,
+    pub limit: Option<i64> = .None,
+}
+
+@derive(std.Json)
+pub struct ReadArgs {
+    pub id: i64,
+}
+
+@derive(std.Json)
+pub struct InstinctArgs {
+    pub key: str,
+    pub scope: Option<str> = .None,
+    pub rule: str,
+    pub confidence: Option<f64> = .None,
+    pub evidence: Option<str> = .None,
+}
+
+/// Escapes a string for safe embedding in a compact single-line JSON string literal.
+pub fn json_esc(s: str) -> str {
+    let b = std.bytes.Bytes.new()
+    let i: u64 = 0
+    while i < s.len() {
+        let ch = s.byte(i)
+        if ch == 34u8 { b.push_str("\\\"") }
+        else if ch == 92u8 { b.push_str("\\\\") }
+        else if ch == 10u8 { b.push_str("\\n") }
+        else if ch == 13u8 { b.push_str("\\r") }
+        else if ch == 9u8 { b.push_str("\\t") }
+        else if ch < 32u8 { b.push_str(" ") }
+        else { b.push_byte(ch) }
+        i = i + 1
+    }
+    b.into_str_lossy()
+}
+
+/// Rejects secrets and Trojan Unicode scalars before persisting any MCP payload.
+pub fn validate_safe_text(field: str, value: str) -> Option<str> {
+    let sec_hits = ssn_common.scan_secrets(value)
+    if !sec_hits.is_empty() {
+        return .Some("rejected ${field}: secret detected (${sec_hits[0]})")
+    }
+    let uni_hits = ssn_common.scan_unicode_safety(value)
+    if !uni_hits.is_empty() {
+        return .Some("rejected ${field}: unsafe Unicode detected (${uni_hits[0]})")
+    }
+    .None
+}
+
+priv fn entry_to_json(e: MemoryEntry) -> str {
+    let ns = json_esc(e.ns)
+    let kind = json_esc(e.kind)
+    let title = json_esc(e.title)
+    let content = json_esc(e.content)
+    let tags = json_esc(e.tags)
+    "{\"id\":${e.id},\"namespace\":\"${ns}\",\"kind\":\"${kind}\",\"title\":\"${title}\",\"content\":\"${content}\",\"tags\":\"${tags}\",\"created_at\":${e.created_at}}"
+}
+
+/// Builds the 5-tool MCP catalog for SSN persistent local memory.
+pub fn build_catalog() -> mcp.Catalog fails { mcp.Error } {
+    let s_save = mcp.Schema.parse(
+        "{\"type\":\"object\",\"properties\":{\"namespace\":{\"type\":\"string\"},\"kind\":{\"type\":\"string\"},\"title\":{\"type\":\"string\"},\"content\":{\"type\":\"string\"},\"tags\":{\"type\":\"string\"}},\"required\":[\"title\",\"content\"]}",
+    )?
+    let s_search = mcp.Schema.parse(
+        "{\"type\":\"object\",\"properties\":{\"query\":{\"type\":\"string\"},\"namespace\":{\"type\":\"string\"},\"limit\":{\"type\":\"integer\"}},\"required\":[\"query\"]}",
+    )?
+    let s_read = mcp.Schema.parse(
+        "{\"type\":\"object\",\"properties\":{\"id\":{\"type\":\"integer\"}},\"required\":[\"id\"]}",
+    )?
+    let s_doctor = mcp.Schema.empty_object()
+    let s_instinct = mcp.Schema.parse(
+        "{\"type\":\"object\",\"properties\":{\"key\":{\"type\":\"string\"},\"scope\":{\"type\":\"string\"},\"rule\":{\"type\":\"string\"},\"confidence\":{\"type\":\"number\"},\"evidence\":{\"type\":\"string\"}},\"required\":[\"key\",\"rule\"]}",
+    )?
+    let tools: Vec<mcp.Tool> = [
+        mcp.Tool.new("memory_save", "Persist a validated memory record in local SQLite WAL storage.", move s_save),
+        mcp.Tool.new("memory_search", "Search stored memories by substring across title, content, and tags.", move s_search),
+        mcp.Tool.new("memory_read", "Read a stored memory entry by numeric id.", move s_read),
+        mcp.Tool.new("memory_doctor", "Report database path, WAL journal mode, and table row counts.", move s_doctor),
+        mcp.Tool.new("instinct_upsert", "Insert or update a validated engineering instinct rule.", move s_instinct),
+    ]
+    mcp.Catalog.new(mcp.Catalog.Spec { tools: move tools })?
+}
+
+/// Dispatches an incoming MCP `tools/call` invocation against the SQLite store.
+pub fn dispatch_tool(db_path: str, call: mcp.Tool.Call) -> mcp.Tool.Result needs { std.sys.Fs, std.sys.Clock } {
+    if call.name == "memory_save" {
+        let args = match try call.decode<SaveArgs>() {
+            .Ok(a) => a,
+            .Err(bad) => return mcp.Tool.Result.error("invalid arguments: ${bad.format()}"),
+        }
+        let ns = args.r#namespace.unwrap_or("default")
+        let kind = args.kind.unwrap_or("note")
+        let tags = args.tags.unwrap_or("")
+        if validate_safe_text("namespace", ns) is .Some(msg) { return mcp.Tool.Result.error(msg) }
+        if validate_safe_text("kind", kind) is .Some(msg) { return mcp.Tool.Result.error(msg) }
+        if validate_safe_text("title", args.title) is .Some(msg) { return mcp.Tool.Result.error(msg) }
+        if validate_safe_text("content", args.content) is .Some(msg) { return mcp.Tool.Result.error(msg) }
+        if validate_safe_text("tags", tags) is .Some(msg) { return mcp.Tool.Result.error(msg) }
+        return match save_memory(db_path, ns, kind, args.title, args.content, tags) {
+            .Ok(id) => {
+                let t = json_esc(args.title)
+                let n = json_esc(ns)
+                mcp.Tool.Result.text("{\"ok\":true,\"id\":${id},\"namespace\":\"${n}\",\"title\":\"${t}\"}")
+            }
+            .Err(e) => mcp.Tool.Result.error(e),
+        }
+    }
+    if call.name == "memory_search" {
+        let args = match try call.decode<SearchArgs>() {
+            .Ok(a) => a,
+            .Err(bad) => return mcp.Tool.Result.error("invalid arguments: ${bad.format()}"),
+        }
+        let ns = args.r#namespace.unwrap_or("")
+        let limit = args.limit.unwrap_or(20i64)
+        return match search_memories(db_path, args.query, ns, limit) {
+            .Ok(entries) => {
+                let b = std.bytes.Bytes.new()
+                b.push_str("{\"ok\":true,\"count\":${entries.len()},\"results\":[")
+                let i: u64 = 0
+                while i < entries.len() {
+                    if i > 0 { b.push_byte(44u8) }
+                    b.push_str(entry_to_json(entries[i]))
+                    i = i + 1
+                }
+                b.push_str("]}")
+                mcp.Tool.Result.text(b.into_str_lossy())
+            }
+            .Err(e) => mcp.Tool.Result.error(e),
+        }
+    }
+    if call.name == "memory_read" {
+        let args = match try call.decode<ReadArgs>() {
+            .Ok(a) => a,
+            .Err(bad) => return mcp.Tool.Result.error("invalid arguments: ${bad.format()}"),
+        }
+        return match read_memory(db_path, args.id) {
+            .Ok(.Some(e)) => mcp.Tool.Result.text("{\"ok\":true,\"entry\":${entry_to_json(e)}}"),
+            .Ok(.None) => mcp.Tool.Result.error("memory entry not found: ${args.id}"),
+            .Err(e) => mcp.Tool.Result.error(e),
+        }
+    }
+    if call.name == "memory_doctor" {
+        return match doctor_info(db_path) {
+            .Ok(info) => {
+                let p = json_esc(info.db_path)
+                let jm = json_esc(info.journal_mode)
+                let ok_s = if info.ok { "true" } else { "false" }
+                mcp.Tool.Result.text("{\"ok\":${ok_s},\"db_path\":\"${p}\",\"journal_mode\":\"${jm}\",\"memories\":${info.memories_count},\"instincts\":${info.instincts_count}}")
+            }
+            .Err(e) => mcp.Tool.Result.error(e),
+        }
+    }
+    if call.name == "instinct_upsert" {
+        let args = match try call.decode<InstinctArgs>() {
+            .Ok(a) => a,
+            .Err(bad) => return mcp.Tool.Result.error("invalid arguments: ${bad.format()}"),
+        }
+        let scope = args.scope.unwrap_or("global")
+        let evidence = args.evidence.unwrap_or("")
+        let conf = args.confidence.unwrap_or(0.5)
+        if validate_safe_text("key", args.key) is .Some(msg) { return mcp.Tool.Result.error(msg) }
+        if validate_safe_text("scope", scope) is .Some(msg) { return mcp.Tool.Result.error(msg) }
+        if validate_safe_text("rule", args.rule) is .Some(msg) { return mcp.Tool.Result.error(msg) }
+        if validate_safe_text("evidence", evidence) is .Some(msg) { return mcp.Tool.Result.error(msg) }
+        return match upsert_instinct(db_path, args.key, scope, args.rule, conf, evidence) {
+            .Ok(_) => {
+                let k = json_esc(args.key)
+                mcp.Tool.Result.text("{\"ok\":true,\"key\":\"${k}\"}")
+            }
+            .Err(e) => mcp.Tool.Result.error(e),
+        }
+    }
+    mcp.Tool.Result.error("unknown tool: ${call.name}")
+}

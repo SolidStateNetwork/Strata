@@ -1,0 +1,136 @@
+namespace strata_ui
+
+/// Renders the right-hand InspectorDrawer content (320px inline or overlay sheet).
+pub fn draw_inspector_panel(s: AppState, th: UiTheme, is_overlay: bool, mut v: ui.View<Msg>) {
+    let rem = active_remote(s)
+    let st_panel = panel_style(mut v, th.surface, th.border, 1.0, ui.Insets.all(14.0))
+    let st_title = text_style(mut v, th.text_primary, 13.0)
+    let st_sub = text_style(mut v, th.text_primary, 12.0)
+    let st_muted = text_style(mut v, th.text_muted, 11.0)
+    let st_btn = btn_secondary(mut v, th)
+    let st_pri = btn_primary(mut v, th)
+    let st_card = card_style(mut v, th, 10.0)
+    let key = if is_overlay { "inspector_sheet" } else { "inspector_inline" }
+
+    v.col(key, ui.Box { w: .Fixed { pt: 320.0 }, h: .Fill, gap: 10.0, style: st_panel }) { mut v =>
+        v.row("ins_head", ui.Box { w: .Fill, h: .Hug, gap: 6.0, align: .Center }) { mut v =>
+            v.text("ins_title", "Inspector", st_title)
+            v.space()
+            if is_overlay {
+                v.button_styled("ins_close", "Close", st_btn, Msg.CloseOverlay)
+            }
+        }
+        v.col("ins_sel", ui.Box { w: .Fill, h: .Hug, gap: 3.0, style: st_card }) { mut v =>
+            v.text("ins_sel_l", "Selected", st_muted)
+            v.text("ins_sel_v", s.selected_node_path, st_sub)
+            v.text("ins_rem", "Remote: ${rem.name}", st_muted)
+        }
+        v.col("ins_dir", ui.Box { w: .Fill, h: .Hug, gap: 6.0, style: st_card }) { mut v =>
+            v.text("dir_l", "Mirror Direction", st_sub)
+            let d_bi = if rem.mirror_direction == strata_core.MirrorDirection.Bidirectional { st_pri } else { st_btn }
+            let d_up = if rem.mirror_direction == strata_core.MirrorDirection.BackupUpload { st_pri } else { st_btn }
+            let d_dn = if rem.mirror_direction == strata_core.MirrorDirection.MirrorDownload { st_pri } else { st_btn }
+            v.button_styled("dir_bi", "Bidirectional", d_bi, Msg.SetMirrorDir { dir: strata_core.MirrorDirection.Bidirectional })
+            v.button_styled("dir_up", "Backup Upload", d_up, Msg.SetMirrorDir { dir: strata_core.MirrorDirection.BackupUpload })
+            v.button_styled("dir_dn", "Mirror Download", d_dn, Msg.SetMirrorDir { dir: strata_core.MirrorDirection.MirrorDownload })
+        }
+        v.col("ins_cache", ui.Box { w: .Fill, h: .Hug, gap: 6.0, style: st_card }) { mut v =>
+            v.text("cm_l", "VFS Cache Mode", st_sub)
+            v.row("cm_row", ui.Box { w: .Fill, h: .Hug, gap: 4.0 }) { mut v =>
+                let c_min = if rem.vfs_cache_mode == strata_core.VfsCacheMode.Minimal { st_pri } else { st_btn }
+                let c_wr = if rem.vfs_cache_mode == strata_core.VfsCacheMode.Writes { st_pri } else { st_btn }
+                let c_fu = if rem.vfs_cache_mode == strata_core.VfsCacheMode.Full { st_pri } else { st_btn }
+                v.button_styled("cm_min", "Min", c_min, Msg.SetCacheMode { mode: strata_core.VfsCacheMode.Minimal })
+                v.button_styled("cm_wr", "Writes", c_wr, Msg.SetCacheMode { mode: strata_core.VfsCacheMode.Writes })
+                v.button_styled("cm_fu", "Full", c_fu, Msg.SetCacheMode { mode: strata_core.VfsCacheMode.Full })
+            }
+            let used = strata_core.format_bytes(.Some(s.telemetry.cache_used_bytes))
+            let lim = strata_core.format_bytes(.Some(s.telemetry.cache_limit_bytes))
+            v.text("cm_usage", "Used: ${used} / ${lim}", st_muted)
+            v.button_styled("btn_purge", "Purge Cache", st_btn, Msg.PurgeCache)
+        }
+        v.col("ins_safe", ui.Box { w: .Fill, h: .Hug, gap: 4.0, style: st_card }) { mut v =>
+            let arch_txt = if rem.soft_archive { "Enabled (.strata-archive)" } else { "Disabled" }
+            let enc_txt = if rem.encrypted { "Zero-Knowledge SVLT1" } else { "Plaintext remote" }
+            v.text("sf_l", "Safety & Encryption", st_sub)
+            v.text("sf_a", "Soft-Delete: ${arch_txt}", st_muted)
+            v.text("sf_e", "Vault: ${enc_txt}", st_muted)
+        }
+    }
+}
+
+/// Renders the Ctrl+K CommandPalette modal (`560px`).
+pub fn draw_command_palette(s: AppState, th: UiTheme, mut v: ui.View<Msg>) {
+    let st_scrim = v.style(ui.Style { bg: .Some(ui.Color.srgb(0u8, 0u8, 0u8, 0.55)), overlay: true, blocks_input: true })
+    let st_modal = card_style(mut v, th, 16.0)
+    let st_title = text_style(mut v, th.text_primary, 14.0)
+    let st_muted = text_style(mut v, th.text_muted, 11.0)
+    let st_btn = btn_secondary(mut v, th)
+
+    v.col("palette_overlay", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center, style: st_scrim }) { mut v =>
+        v.col("palette_box", ui.Box { w: .Fixed { pt: 560.0 }, h: .Hug, gap: 8.0, style: st_modal }) { mut v =>
+            v.row("pal_head", ui.Box { w: .Fill, h: .Hug, align: .Center }) { mut v =>
+                v.text("pal_t", "Command Palette (Ctrl+K)", st_title)
+                v.space()
+                v.button_styled("pal_close", "Esc", st_btn, Msg.CloseOverlay)
+            }
+            v.text("pal_q", "Filter: ${s.palette_query}", st_muted)
+            v.button_styled("cmd_exp", "Go to Files Explorer", st_btn, Msg.Navigate { route: strata_core.AppRoute.Explorer })
+            v.button_styled("cmd_act", "Go to Transfers & Activity", st_btn, Msg.Navigate { route: strata_core.AppRoute.Activity })
+            v.button_styled("cmd_onb", "Add Cloud Remote / Vault", st_btn, Msg.Navigate { route: strata_core.AppRoute.Onboarding })
+            v.button_styled("cmd_set", "Open System Settings", st_btn, Msg.Navigate { route: strata_core.AppRoute.Settings })
+            v.button_styled("cmd_thm", "Toggle Dark / Light Theme", st_btn, Msg.ToggleTheme)
+            v.button_styled("cmd_pau", "Pause / Resume Transfers", st_btn, Msg.TogglePauseTransfers)
+        }
+    }
+}
+
+/// Renders the ConflictModal (`680px`) with side-by-side local vs remote comparison.
+pub fn draw_conflict_modal(s: AppState, th: UiTheme, mut v: ui.View<Msg>) {
+    let st_scrim = v.style(ui.Style { bg: .Some(ui.Color.srgb(0u8, 0u8, 0u8, 0.55)), overlay: true, blocks_input: true })
+    let st_modal = card_style(mut v, th, 16.0)
+    let st_card = card_style(mut v, th, 10.0)
+    let st_title = text_style(mut v, th.text_primary, 15.0)
+    let st_sub = text_style(mut v, th.text_primary, 12.0)
+    let st_muted = text_style(mut v, th.text_muted, 11.0)
+    let st_btn = btn_secondary(mut v, th)
+    let st_pri = btn_primary(mut v, th)
+
+    v.col("conflict_overlay", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center, style: st_scrim }) { mut v =>
+        v.col("conflict_box", ui.Box { w: .Fixed { pt: 680.0 }, h: .Hug, gap: 12.0, style: st_modal }) { mut v =>
+            v.row("cf_head", ui.Box { w: .Fill, h: .Hug, align: .Center }) { mut v =>
+                v.text("cf_t", "Resolve Sync Conflict", st_title)
+                v.space()
+                v.button_styled("cf_close", "Close", st_btn, Msg.CloseOverlay)
+            }
+            if s.conflicts.len() > 0u64 {
+                let cf = s.conflicts[0u64]
+                let loc_sz = strata_core.format_bytes(cf.local_size)
+                let rem_sz = strata_core.format_bytes(cf.remote_size)
+                v.text("cf_file", cf.rel_path, st_sub)
+                v.row("cf_compare", ui.Box { w: .Fill, h: .Hug, gap: 10.0 }) { mut v =>
+                    v.col("cf_local", ui.Box { w: .Fill, h: .Hug, gap: 4.0, style: st_card }) { mut v =>
+                        v.text("cfl_h", "Local Copy", st_sub)
+                        v.text("cfl_s", "Size: ${loc_sz}", st_muted)
+                        v.text("cfl_m", "Modified: newer", st_muted)
+                    }
+                    v.col("cf_remote", ui.Box { w: .Fill, h: .Hug, gap: 4.0, style: st_card }) { mut v =>
+                        v.text("cfr_h", "Remote Copy", st_sub)
+                        v.text("cfr_s", "Size: ${rem_sz}", st_muted)
+                        v.text("cfr_m", "Saved as: ${cf.suggested_copy}", st_muted)
+                    }
+                }
+                let id_l = cf.id.clone()
+                let id_r = cf.id.clone()
+                let id_b = cf.id.clone()
+                v.row("cf_actions", ui.Box { w: .Fill, h: .Hug, gap: 8.0, justify: .End }) { mut v =>
+                    v.button_styled("cf_kl", "Keep Local", st_btn, Msg.ResolveConflict { id: id_l, resolution: strata_core.ConflictResolution.KeepLocal })
+                    v.button_styled("cf_kr", "Keep Remote", st_btn, Msg.ResolveConflict { id: id_r, resolution: strata_core.ConflictResolution.KeepRemote })
+                    v.button_styled("cf_kb", "Keep Both", st_pri, Msg.ResolveConflict { id: id_b, resolution: strata_core.ConflictResolution.KeepBoth })
+                }
+            } else {
+                v.text("cf_none", "All conflicts resolved.", st_muted)
+            }
+        }
+    }
+}

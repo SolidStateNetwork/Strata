@@ -1,0 +1,100 @@
+namespace strata_engine
+
+/// Configuration for the sparse VFS block cache.
+@derive(std.Eq, std.Show, Copy)
+pub struct VfsCacheConfig {
+    pub mode: strata_core.VfsCacheMode,
+    pub quota_bytes: u64,
+    pub block_size: u64,
+}
+
+/// Returns a sensible default VFS cache configuration (64 KiB blocks, 512 MiB quota).
+pub fn VfsCacheConfig.default() -> VfsCacheConfig {
+    VfsCacheConfig {
+        mode: strata_core.VfsCacheMode.Writes,
+        quota_bytes: 536_870_912u64,
+        block_size: 65_536u64,
+    }
+}
+
+/// Optional zero-knowledge encryption session parameters for `SVLT1` and filename crypt.
+pub struct VaultSession {
+    pub key: [u8; 32],
+    pub encrypt_names: bool,
+    pub salt: [u8; 16],
+    pub base_nonce: [u8; 12],
+    pub chunk_size: u32,
+}
+
+/// Encodes a logical relative path for remote storage when filename encryption is active.
+pub fn encode_remote_path(
+    rel_path: str,
+    vault: Option<VaultSession>,
+) -> str needs { strata_vault.VaultCrypto } fails { EngineError } {
+    if !strata_core.validate_relative_path(rel_path) {
+        fail EngineError.InvalidPath { detail: "unsafe relative path: ${rel_path}" }
+    }
+    match vault {
+        .Some(v) => {
+            if v.encrypt_names {
+                try { strata_vault.encrypt_path(v.key, rel_path)? }
+                catch { _ => fail EngineError.Vault { detail: "filename encryption failed" } }
+            } else {
+                rel_path
+            }
+        },
+        .None => rel_path,
+    }
+}
+
+/// Decodes a remote path back to its logical relative path when filename encryption is active.
+pub fn decode_remote_path(
+    remote_path: str,
+    vault: Option<VaultSession>,
+) -> str needs { strata_vault.VaultCrypto } fails { EngineError } {
+    match vault {
+        .Some(v) => {
+            if v.encrypt_names {
+                try { strata_vault.decrypt_path(v.key, remote_path)? }
+                catch { _ => fail EngineError.Vault { detail: "filename decryption failed" } }
+            } else {
+                remote_path
+            }
+        },
+        .None => remote_path,
+    }
+}
+
+/// Seals `plain` into an `SVLT1` container when `vault` is enabled, otherwise copies bytes.
+pub fn seal_if_vault(
+    plain: [u8],
+    vault: Option<VaultSession>,
+) -> Vec<u8> needs { strata_vault.VaultCrypto } fails { EngineError } {
+    match vault {
+        .Some(v) => try {
+            strata_vault.seal_vault_bytes_with_salt(v.key, v.salt, v.base_nonce, v.chunk_size, plain)?
+        } catch { _ => fail EngineError.Vault { detail: "SVLT1 seal failed" } },
+        .None => {
+            let out: Vec<u8> = []
+            out.push_bytes(plain)
+            out
+        }
+    }
+}
+
+/// Opens an `SVLT1` container when `vault` is enabled, otherwise copies bytes.
+pub fn open_if_vault(
+    raw: [u8],
+    vault: Option<VaultSession>,
+) -> Vec<u8> needs { strata_vault.VaultCrypto } fails { EngineError } {
+    match vault {
+        .Some(v) => try {
+            strata_vault.open_vault_bytes(v.key, raw)?
+        } catch { _ => fail EngineError.Vault { detail: "SVLT1 open failed" } },
+        .None => {
+            let out: Vec<u8> = []
+            out.push_bytes(raw)
+            out
+        }
+    }
+}

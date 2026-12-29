@@ -1,0 +1,106 @@
+namespace ssn_hooks
+
+test "pre-tool blocks dangerous git commands and destructive rm" {
+    let blocked: Vec<str> = [
+        "{\"tool\":\"run_command\",\"command\":\"git commit --no-verify -m x\"}",
+        "{\"tool\":\"run_command\",\"command\":\"git commit -n -m x\"}",
+        "{\"tool\":\"run_command\",\"command\":\"git commit -an -m x\"}",
+        "{\"tool\":\"run_command\",\"command\":\"git -c core.hooksPath=/tmp commit -m x\"}",
+        "{\"tool\":\"run_command\",\"command\":\"git reset --hard HEAD~1\"}",
+        "{\"tool\":\"run_command\",\"command\":\"git clean -fd\"}",
+        "{\"tool\":\"run_command\",\"command\":\"git clean -f\"}",
+        "{\"tool\":\"run_command\",\"command\":\"git push --force origin main\"}",
+        "{\"tool\":\"run_command\",\"command\":\"git push origin +main\"}",
+        "{\"tool\":\"run_command\",\"command\":\"git push -f origin feature\"}",
+        "{\"tool\":\"run_command\",\"command\":\"rm -rf /\"}",
+        "{\"tool\":\"run_command\",\"command\":\"rm -rf ~\"}",
+        "{\"tool\":\"run_command\",\"command\":\"rm -rf $$HOME\"}",
+        "{\"tool\":\"run_command\",\"command\":\"rm -fr .\"}",
+        "{\"tool\":\"run_command\",\"command\":\"rm -r -f ..\"}"
+    ]
+    for payload in blocked {
+        let d = eval_pre_tool(payload, "")
+        assert !d.allow
+        assert d.reason.len() > 0
+    }
+}
+
+test "pre-tool allows safe commands and normal edits" {
+    let allowed: Vec<str> = [
+        "{}",
+        "{\"tool\":\"run_command\",\"command\":\"git status\"}",
+        "{\"tool\":\"run_command\",\"command\":\"git commit -m feat\"}",
+        "{\"tool\":\"run_command\",\"command\":\"git push --force-with-lease origin feat/x\"}",
+        "{\"tool\":\"run_command\",\"command\":\"rm -rf test-results/tmp-out\"}",
+        "{\"tool\":\"write_to_file\",\"TargetFile\":\"packages/strata_core/src/lib.blood\"}"
+    ]
+    for payload in allowed {
+        let d = eval_pre_tool(payload, "")
+        assert d.allow
+    }
+}
+
+test "pre-tool enforces research mode and protected configs" {
+    let w = "{\"tool\":\"write_to_file\",\"tool_input\":{\"file_path\":\"packages/strata_core/src/a.blood\"}}"
+    assert !eval_pre_tool(w, "research").allow
+    assert eval_pre_tool(w, "").allow
+
+    let p1 = "{\"tool\":\"replace_file_content\",\"TargetFile\":\"blood-lint.json\"}"
+    let p2 = "{\"tool\":\"edit_file\",\"file_path\":\".agents/hooks.json\"}"
+    assert !eval_pre_tool(p1, "").allow
+    assert !eval_pre_tool(p2, "").allow
+}
+
+test "pre-tool formats antigravity exit 0 vs claude exit 2" {
+    let deny = eval_pre_tool("{\"command\":\"git reset --hard\"}", "")
+    let (ag_out, ag_err, ag_code) = format_pre_tool_output(deny, "antigravity")
+    assert ag_code == 0u8
+    assert ag_out.contains("\"decision\":\"deny\"")
+    assert ag_err == ""
+
+    let (cl_out, cl_err, cl_code) = format_pre_tool_output(deny, "claude")
+    assert cl_code == 2u8
+    assert cl_out == ""
+    assert cl_err.starts_with("[SSN Hook] ")
+
+    let allow = eval_pre_tool("{}", "")
+    let (a_out, _, a_code) = format_pre_tool_output(allow, "antigravity")
+    assert a_code == 0u8
+    assert a_out.contains("\"decision\":\"allow\"")
+}
+
+test "lifecycle SessionStart banner and Stop continuationActive guard" {
+    provide { std.sys.SystemFs } {
+        let root = "test-results/ssn-hooks-life-test"
+        let db_dir = "${root}/.ai/.local"
+        let db_file = "${db_dir}/memory.sqlite"
+        let _ = try std.sys.Fs.remove_tree(root)
+
+        let empty_res = eval_lifecycle("SessionStart", "{}", "antigravity", root)
+        assert empty_res.exit_code == 0u8
+        assert std.text.trim(empty_res.stdout) == "{}"
+
+        let _ = try std.sys.Fs.make_dir_all(db_dir)
+        let _ = try std.sys.Fs.write_atomic(db_file, "sqlite")
+        let banner_res = eval_lifecycle("SessionStart", "{}", "antigravity", root)
+        assert banner_res.exit_code == 0u8
+        assert banner_res.stdout.contains("HISTORICAL CONTEXT ONLY")
+
+        let stub_dir = "${root}/packages/demo/src"
+        let stub_file = "${stub_dir}/x.blood"
+        let _ = try std.sys.Fs.make_dir_all(stub_dir)
+        let marker = std.text.concat("TO", "DO: finish me")
+        let _ = try std.sys.Fs.write_atomic(stub_file, "fn f() {\n    // ${marker}\n}\n")
+
+        let stop_block = eval_lifecycle("Stop", "{\"modifiedFiles\":[\"packages/demo/src/x.blood\"]}", "antigravity", root)
+        assert stop_block.stdout.contains("\"decision\":\"deny\"")
+
+        let stop_skip = eval_lifecycle("Stop", "{\"continuationActive\":true,\"modifiedFiles\":[\"packages/demo/src/x.blood\"]}", "antigravity", root)
+        assert std.text.trim(stop_skip.stdout) == "{}"
+
+        let stop_skip_claude = eval_lifecycle("Stop", "{\"stop_hook_active\":true,\"modifiedFiles\":[\"packages/demo/src/x.blood\"]}", "claude", root)
+        assert stop_skip_claude.exit_code == 0u8
+
+        let _ = try std.sys.Fs.remove_tree(root)
+    }
+}

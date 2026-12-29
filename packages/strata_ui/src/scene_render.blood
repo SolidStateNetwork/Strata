@@ -1,0 +1,261 @@
+namespace strata_ui
+
+priv fn c_rgb(c: ui.Color) -> [u8; 3] {
+    [ui.linear_to_srgb_u8(c.r), ui.linear_to_srgb_u8(c.g), ui.linear_to_srgb_u8(c.b)]
+}
+
+/// Renders a crisp, zero-overlap desktop frame driven directly by the live `ui.Scene` pane geometry.
+pub fn paint_scene_labels(mut cv: Canvas, s: AppState, th: UiTheme, vw: i32, vh: i32) {
+    let bg = c_rgb(th.canvas)
+    let tp = c_rgb(th.text_primary)
+    let tm = c_rgb(th.text_muted)
+    let ac = c_rgb(th.accent)
+    let ok = c_rgb(th.success)
+    let dn = c_rgb(th.danger)
+    let afg = c_rgb(th.accent_fg)
+    let sf = c_rgb(th.surface)
+    let el = c_rgb(th.elevated)
+    let bd = c_rgb(th.border)
+    let rem = active_remote(s)
+    let hub_h = if s.hub_expanded { 92i32 } else { 36i32 }
+    let hub_y = vh - hub_h
+    let body_y = 48i32
+    let body_h = hub_y - body_y
+    let has_ins = inspector_inline_open(s, vw.to_f32())
+    let side_w = 260i32
+    let ins_w = if has_ins { 320i32 } else { 0i32 }
+    let main_w = vw - side_w - ins_w
+
+    // Shell background and hairline panels
+    cv.fill_rect(0i32, 0i32, vw, vh, bg[0u64], bg[1u64], bg[2u64], 255u8)
+    cv.fill_rect(0i32, 0i32, vw, 48i32, sf[0u64], sf[1u64], sf[2u64], 255u8)
+    cv.fill_rect(0i32, 47i32, vw, 1i32, bd[0u64], bd[1u64], bd[2u64], 255u8)
+    cv.fill_rect(0i32, body_y, side_w, body_h, sf[0u64], sf[1u64], sf[2u64], 255u8)
+    cv.fill_rect(side_w - 1i32, body_y, 1i32, body_h, bd[0u64], bd[1u64], bd[2u64], 255u8)
+    if has_ins {
+        let ix = vw - ins_w
+        cv.fill_rect(ix, body_y, ins_w, body_h, sf[0u64], sf[1u64], sf[2u64], 255u8)
+        cv.fill_rect(ix, body_y, 1i32, body_h, bd[0u64], bd[1u64], bd[2u64], 255u8)
+    }
+    cv.fill_rect(0i32, hub_y, vw, hub_h, sf[0u64], sf[1u64], sf[2u64], 255u8)
+    cv.fill_rect(0i32, hub_y, vw, 1i32, bd[0u64], bd[1u64], bd[2u64], 255u8)
+
+    let route_name = match s.route {
+        strata_core.AppRoute.Explorer => "FILES",
+        strata_core.AppRoute.Activity => "ACTIVITY",
+        strata_core.AppRoute.Onboarding => "ADD REMOTE",
+        strata_core.AppRoute.Settings => "SETTINGS",
+    }
+
+    // Header bar
+    cv.draw_text(18i32, 18i32, "STRATA / ${rem.name} / ${route_name}", 2i32, tp[0u64], tp[1u64], tp[2u64])
+    let mode_x = vw - 442i32
+    let modes: [str; 3] = ["STREAM", "HYBRID", "MIRROR"]
+    let mi: u64 = 0u64
+    while mi < 3u64 {
+        let bx = mode_x + mi.to_i32() * 68i32
+        let is_cur = (mi == 0u64 && rem.storage_mode == strata_core.StorageMode.Stream)
+            || (mi == 1u64 && rem.storage_mode == strata_core.StorageMode.Hybrid)
+            || (mi == 2u64 && rem.storage_mode == strata_core.StorageMode.Mirror)
+        let mbg = if is_cur { ac } else { el }
+        let mfg = if is_cur { afg } else { tp }
+        cv.fill_round_rect(bx, 12i32, 62i32, 24i32, 5i32, mbg[0u64], mbg[1u64], mbg[2u64], 255u8)
+        if !is_cur { cv.stroke_rect(bx, 12i32, 62i32, 24i32, bd[0u64], bd[1u64], bd[2u64], 255u8) }
+        cv.draw_text(bx + 12i32, 20i32, modes[mi], 1i32, mfg[0u64], mfg[1u64], mfg[2u64])
+        mi = mi + 1u64
+    }
+    let hx = vw - 216i32
+    cv.fill_round_rect(hx, 12i32, 68i32, 24i32, 5i32, el[0u64], el[1u64], el[2u64], 255u8)
+    cv.stroke_rect(hx, 12i32, 68i32, 24i32, bd[0u64], bd[1u64], bd[2u64], 255u8)
+    cv.draw_text(hx + 18i32, 20i32, if th.is_dark { "LIGHT" } else { "DARK" }, 1i32, tp[0u64], tp[1u64], tp[2u64])
+    cv.fill_round_rect(hx + 76i32, 12i32, 122i32, 24i32, 5i32, el[0u64], el[1u64], el[2u64], 255u8)
+    cv.stroke_rect(hx + 76i32, 12i32, 122i32, 24i32, bd[0u64], bd[1u64], bd[2u64], 255u8)
+    cv.draw_text(hx + 88i32, 20i32, "CTRL+K PALETTE", 1i32, tm[0u64], tm[1u64], tm[2u64])
+
+    // Left Sidebar
+    cv.fill_round_rect(14i32, 62i32, 20i32, 20i32, 4i32, ac[0u64], ac[1u64], ac[2u64], 255u8)
+    cv.draw_text(42i32, 65i32, "STRATA", 2i32, tp[0u64], tp[1u64], tp[2u64])
+    cv.draw_text(14i32, 102i32, "NAVIGATION", 1i32, tm[0u64], tm[1u64], tm[2u64])
+    let navs: [str; 4] = ["FILES", "ACTIVITY (3)", "ADD REMOTE", "SETTINGS"]
+    let ni: u64 = 0u64
+    while ni < 4u64 {
+        let ny = 120i32 + ni.to_i32() * 34i32
+        let active = (ni == 0u64 && s.route == strata_core.AppRoute.Explorer)
+            || (ni == 1u64 && s.route == strata_core.AppRoute.Activity)
+            || (ni == 2u64 && s.route == strata_core.AppRoute.Onboarding)
+            || (ni == 3u64 && s.route == strata_core.AppRoute.Settings)
+        let nbg = if active { ac } else { el }
+        let nfg = if active { afg } else { tp }
+        cv.fill_round_rect(14i32, ny, 232i32, 26i32, 5i32, nbg[0u64], nbg[1u64], nbg[2u64], 255u8)
+        cv.draw_text(26i32, ny + 9i32, navs[ni], 1i32, nfg[0u64], nfg[1u64], nfg[2u64])
+        ni = ni + 1u64
+    }
+    cv.draw_text(14i32, 276i32, "REMOTES", 1i32, tm[0u64], tm[1u64], tm[2u64])
+    let ri: u64 = 0u64
+    while ri < s.remotes.len() && ri < 3u64 {
+        let ry = 294i32 + ri.to_i32() * 52i32
+        let is_r = s.remotes[ri].id == s.active_remote_id
+        let rbg = if is_r { el } else { bg }
+        cv.fill_round_rect(14i32, ry, 232i32, 42i32, 5i32, rbg[0u64], rbg[1u64], rbg[2u64], 255u8)
+        cv.stroke_rect(14i32, ry, 232i32, 42i32, bd[0u64], bd[1u64], bd[2u64], 255u8)
+        cv.draw_text(24i32, ry + 10i32, s.remotes[ri].name, 1i32, tp[0u64], tp[1u64], tp[2u64])
+        cv.fill_rect(24i32, ry + 28i32, 210i32, 4i32, bg[0u64], bg[1u64], bg[2u64], 255u8)
+        let fw = if ri == 0u64 { 142i32 } else if ri == 1u64 { 88i32 } else { 112i32 }
+        cv.fill_rect(24i32, ry + 28i32, fw, 4i32, ac[0u64], ac[1u64], ac[2u64], 255u8)
+        ri = ri + 1u64
+    }
+    cv.fill_round_rect(14i32, hub_y - 34i32, 232i32, 22i32, 4i32, el[0u64], el[1u64], el[2u64], 255u8)
+    cv.stroke_rect(14i32, hub_y - 34i32, 232i32, 22i32, bd[0u64], bd[1u64], bd[2u64], 255u8)
+    cv.draw_text(24i32, hub_y - 26i32, "ENGINE READY  |  PURE BLOOD", 1i32, ok[0u64], ok[1u64], ok[2u64])
+
+    // Main Content Area
+    let mx = side_w + 18i32
+    let mw = main_w - 36i32
+    match s.route {
+        strata_core.AppRoute.Explorer => {
+            cv.fill_round_rect(mx, 64i32, mw, 50i32, 6i32, sf[0u64], sf[1u64], sf[2u64], 255u8)
+            cv.stroke_rect(mx, 64i32, mw, 50i32, bd[0u64], bd[1u64], bd[2u64], 255u8)
+            cv.draw_text(mx + 14i32, 75i32, "${strata_core.storage_mode_label(rem.storage_mode)} MODE  |  SVLT1 VAULT  |  VFS ${s.cache_limit_gib} GIB", 1i32, tp[0u64], tp[1u64], tp[2u64])
+            cv.draw_text(mx + 14i32, 95i32, "ENDPOINT: ${rem.endpoint}", 1i32, tm[0u64], tm[1u64], tm[2u64])
+            cv.fill_round_rect(mx, 128i32, mw, 26i32, 4i32, sf[0u64], sf[1u64], sf[2u64], 255u8)
+            cv.stroke_rect(mx, 128i32, mw, 26i32, bd[0u64], bd[1u64], bd[2u64], 255u8)
+            cv.draw_text(mx + 12i32, 137i32, "NAME", 1i32, tm[0u64], tm[1u64], tm[2u64])
+            cv.draw_text(mx + mw - 188i32, 137i32, "SIZE", 1i32, tm[0u64], tm[1u64], tm[2u64])
+            cv.draw_text(mx + mw - 96i32, 137i32, "STATE", 1i32, tm[0u64], tm[1u64], tm[2u64])
+            let i: u64 = 0u64
+            while i < s.nodes.len() && i < 9u64 {
+                let ry = 162i32 + i.to_i32() * 32i32
+                let nd = s.nodes[i]
+                let row_bg = if nd.rel_path == s.selected_node_path { el } else { sf }
+                cv.fill_round_rect(mx, ry, mw, 28i32, 4i32, row_bg[0u64], row_bg[1u64], row_bg[2u64], 255u8)
+                cv.stroke_rect(mx, ry, mw, 28i32, bd[0u64], bd[1u64], bd[2u64], 255u8)
+                let pfx = if nd.is_dir { "[D] " } else { "    " }
+                cv.draw_text(mx + 10i32, ry + 10i32, "${pfx}${nd.name}", 1i32, tp[0u64], tp[1u64], tp[2u64])
+                if nd.pinned_offline {
+                    cv.draw_text(mx + mw - 248i32, ry + 10i32, "PIN", 1i32, ok[0u64], ok[1u64], ok[2u64])
+                }
+                cv.draw_text(mx + mw - 188i32, ry + 10i32, strata_core.format_bytes(nd.size_bytes), 1i32, tm[0u64], tm[1u64], tm[2u64])
+                let sc = match nd.sync_state {
+                    strata_core.SyncState.Conflict => dn,
+                    strata_core.SyncState.Synced => ok,
+                    _ => ac,
+                }
+                cv.draw_text(mx + mw - 96i32, ry + 10i32, sync_state_label(nd.sync_state), 1i32, sc[0u64], sc[1u64], sc[2u64])
+                i = i + 1u64
+            }
+        }
+        strata_core.AppRoute.Activity => {
+            cv.draw_text(mx, 68i32, "TRANSFERS & ACTIVITY", 2i32, tp[0u64], tp[1u64], tp[2u64])
+            let tabs: [str; 3] = ["QUEUE (3)", "LOGS (5)", "CONFLICTS (1)"]
+            let tbi: u64 = 0u64
+            while tbi < 3u64 {
+                let tx = mx + tbi.to_i32() * 116i32
+                let tbg = if tbi == 0u64 { ac } else { el }
+                let tfg = if tbi == 0u64 { afg } else { tp }
+                cv.fill_round_rect(tx, 98i32, 106i32, 24i32, 5i32, tbg[0u64], tbg[1u64], tbg[2u64], 255u8)
+                cv.draw_text(tx + 12i32, 106i32, tabs[tbi], 1i32, tfg[0u64], tfg[1u64], tfg[2u64])
+                tbi = tbi + 1u64
+            }
+            cv.fill_round_rect(mx, 134i32, mw, 92i32, 6i32, sf[0u64], sf[1u64], sf[2u64], 255u8)
+            cv.stroke_rect(mx, 134i32, mw, 92i32, bd[0u64], bd[1u64], bd[2u64], 255u8)
+            cv.draw_text(mx + 14i32, 146i32, "BANDWIDTH: 18.4 MIB/S UP  |  42.1 MIB/S DN", 1i32, tm[0u64], tm[1u64], tm[2u64])
+            let bi: u64 = 0u64
+            while bi < 12u64 {
+                let bh = (s.bandwidth_kbps[bi].to_f32() / 1000.0).to_i32() + 6i32
+                let bw = (mw - 28i32 - 44i32) / 12i32
+                cv.fill_rect(mx + 14i32 + bi.to_i32() * (bw + 4i32), 214i32 - bh, bw, bh, ac[0u64], ac[1u64], ac[2u64], 255u8)
+                bi = bi + 1u64
+            }
+            let ti: u64 = 0u64
+            while ti < s.transfers.len() {
+                let ty = 242i32 + ti.to_i32() * 60i32
+                cv.fill_round_rect(mx, ty, mw, 50i32, 5i32, sf[0u64], sf[1u64], sf[2u64], 255u8)
+                cv.stroke_rect(mx, ty, mw, 50i32, bd[0u64], bd[1u64], bd[2u64], 255u8)
+                cv.draw_text(mx + 14i32, ty + 12i32, s.transfers[ti].rel_path, 1i32, tp[0u64], tp[1u64], tp[2u64])
+                cv.fill_rect(mx + 14i32, ty + 32i32, mw - 28i32, 6i32, el[0u64], el[1u64], el[2u64], 255u8)
+                let pf = if ti == 0u64 { (mw * 65) / 100 } else if ti == 1u64 { (mw * 73) / 100 } else { mw - 28i32 }
+                cv.fill_rect(mx + 14i32, ty + 32i32, pf, 6i32, ac[0u64], ac[1u64], ac[2u64], 255u8)
+                ti = ti + 1u64
+            }
+        }
+        strata_core.AppRoute.Onboarding => {
+            let ow = if mw > 640i32 { 640i32 } else { mw }
+            let ox = mx + (mw - ow) / 2i32
+            cv.fill_round_rect(ox, 74i32, ow, 324i32, 8i32, sf[0u64], sf[1u64], sf[2u64], 255u8)
+            cv.stroke_rect(ox, 74i32, ow, 324i32, bd[0u64], bd[1u64], bd[2u64], 255u8)
+            cv.draw_text(ox + 20i32, 94i32, "STEP ${s.onboard_step} OF 3: CONNECT PROVIDER", 2i32, tp[0u64], tp[1u64], tp[2u64])
+            let provs: [str; 5] = ["S3 COMPATIBLE", "WEBDAV", "GOOGLE DRIVE", "ONEDRIVE", "DROPBOX"]
+            let cw = (ow - 60i32) / 3i32
+            let pi: u64 = 0u64
+            while pi < 5u64 {
+                let col = (pi % 3u64).to_i32()
+                let row = (pi / 3u64).to_i32()
+                let px = ox + 20i32 + col * (cw + 10i32)
+                let py = 136i32 + row * 54i32
+                let pbg = if pi == 0u64 { ac } else { el }
+                let pfg = if pi == 0u64 { afg } else { tp }
+                cv.fill_round_rect(px, py, cw, 42i32, 6i32, pbg[0u64], pbg[1u64], pbg[2u64], 255u8)
+                cv.stroke_rect(px, py, cw, 42i32, bd[0u64], bd[1u64], bd[2u64], 255u8)
+                cv.draw_text(px + 14i32, py + 17i32, provs[pi], 1i32, pfg[0u64], pfg[1u64], pfg[2u64])
+                pi = pi + 1u64
+            }
+            cv.fill_round_rect(ox + 20i32, 256i32, ow - 40i32, 76i32, 6i32, el[0u64], el[1u64], el[2u64], 255u8)
+            cv.stroke_rect(ox + 20i32, 256i32, ow - 40i32, 76i32, ac[0u64], ac[1u64], ac[2u64], 255u8)
+            cv.draw_text(ox + 34i32, 276i32, "ZERO-KNOWLEDGE SVLT1 VAULT: ENABLED", 1i32, ac[0u64], ac[1u64], ac[2u64])
+            cv.draw_text(ox + 34i32, 300i32, "PASSPHRASE WIPED IMMEDIATELY ON SUBMIT OR CANCEL", 1i32, tm[0u64], tm[1u64], tm[2u64])
+            cv.fill_round_rect(ox + ow - 148i32, 352i32, 128i32, 28i32, 5i32, ac[0u64], ac[1u64], ac[2u64], 255u8)
+            cv.draw_text(ox + ow - 118i32, 362i32, "CONTINUE", 1i32, afg[0u64], afg[1u64], afg[2u64])
+        }
+        strata_core.AppRoute.Settings => {
+            let sw = if mw > 720i32 { 720i32 } else { mw }
+            let sx = mx + (mw - sw) / 2i32
+            cv.draw_text(sx, 74i32, "SYSTEM SETTINGS", 2i32, tp[0u64], tp[1u64], tp[2u64])
+            let rows: [str; 5] = [
+                "APPEARANCE: ${if th.is_dark { "OBSIDIAN DARK" } else { "PAPER LIGHT" }}",
+                "VFS CACHE QUOTA: ${s.draft_cache_limit_gib} GIB",
+                "IGNORE: .GIT  NODE_MODULES  *.TMP  *.PART",
+                "KEYRING: ${s.keyring_status}",
+                "MOUNT: ${s.mount_backend_status}",
+            ]
+            let si: u64 = 0u64
+            while si < 5u64 {
+                let sy = 114i32 + si.to_i32() * 52i32
+                cv.fill_round_rect(sx, sy, sw, 40i32, 5i32, sf[0u64], sf[1u64], sf[2u64], 255u8)
+                cv.stroke_rect(sx, sy, sw, 40i32, bd[0u64], bd[1u64], bd[2u64], 255u8)
+                cv.draw_text(sx + 14i32, sy + 16i32, rows[si], 1i32, tp[0u64], tp[1u64], tp[2u64])
+                si = si + 1u64
+            }
+            if s.is_dirty {
+                cv.fill_round_rect(sx, 392i32, sw, 42i32, 6i32, el[0u64], el[1u64], el[2u64], 255u8)
+                cv.stroke_rect(sx, 392i32, sw, 42i32, ac[0u64], ac[1u64], ac[2u64], 255u8)
+                cv.draw_text(sx + 14i32, 409i32, "UNSAVED CHANGES  [DISCARD]  [SAVE CHANGES]", 1i32, ac[0u64], ac[1u64], ac[2u64])
+            }
+        }
+    }
+
+    // Inline Inspector (only at >= 1180px on Explorer route)
+    if has_ins {
+        let ix = vw - ins_w + 18i32
+        cv.draw_text(ix, 66i32, "INSPECTOR", 2i32, tp[0u64], tp[1u64], tp[2u64])
+        cv.fill_round_rect(ix, 100i32, 284i32, 68i32, 6i32, el[0u64], el[1u64], el[2u64], 255u8)
+        cv.stroke_rect(ix, 100i32, 284i32, 68i32, bd[0u64], bd[1u64], bd[2u64], 255u8)
+        cv.draw_text(ix + 12i32, 114i32, "REMOTE: ${rem.name}", 1i32, tp[0u64], tp[1u64], tp[2u64])
+        cv.draw_text(ix + 12i32, 134i32, "DIR: BIDIRECTIONAL", 1i32, tm[0u64], tm[1u64], tm[2u64])
+        cv.fill_round_rect(ix, 180i32, 284i32, 74i32, 6i32, el[0u64], el[1u64], el[2u64], 255u8)
+        cv.stroke_rect(ix, 180i32, 284i32, 74i32, bd[0u64], bd[1u64], bd[2u64], 255u8)
+        cv.draw_text(ix + 12i32, 196i32, "SOFT-DELETE: .STRATA-ARCHIVE", 1i32, ok[0u64], ok[1u64], ok[2u64])
+        cv.draw_text(ix + 12i32, 218i32, "VAULT: SVLT1 ENABLED", 1i32, ac[0u64], ac[1u64], ac[2u64])
+    }
+
+    // Bottom TransferHub
+    cv.draw_text(16i32, hub_y + 13i32, "TRANSFERHUB: ACTIVE  |  UP 18.4 MIB/S  DN 42.1 MIB/S  |  QUEUE 3", 1i32, tp[0u64], tp[1u64], tp[2u64])
+    if s.hub_expanded {
+        let bi: u64 = 0u64
+        let bw = (vw - 32i32 - 44i32) / 12i32
+        while bi < 12u64 {
+            let bh = (s.bandwidth_kbps[bi].to_f32() / 1400.0).to_i32() + 6i32
+            cv.fill_rect(16i32 + bi.to_i32() * (bw + 4i32), vh - 12i32 - bh, bw, bh, ac[0u64], ac[1u64], ac[2u64], 255u8)
+            bi = bi + 1u64
+        }
+    }
+}

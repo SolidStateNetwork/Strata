@@ -1,0 +1,176 @@
+namespace strata_ui
+
+/// Explicit 4-state view boundary required by UX.md.
+@derive(Eq, Copy, Show)
+pub enum ViewDataState {
+    Loading,
+    Empty,
+    Error,
+    Populated,
+}
+
+/// Active tab inside the TransferConsole route.
+@derive(Eq, Copy, Show)
+pub enum ActivityTab {
+    Queue,
+    Logs,
+    Conflicts,
+}
+
+/// Active modal or drawer overlay above the shell.
+@derive(Eq, Copy, Show)
+pub enum ActiveOverlay {
+    None,
+    CommandPalette,
+    InspectorDrawer,
+    ConflictModal,
+}
+
+/// Responsive shell column layout matching UX.md v1 breakpoints.
+@derive(Eq, Copy, Show)
+pub enum LayoutMode {
+    ThreeCol,
+    TwoCol,
+    SingleCol,
+}
+
+/// Messages driving the Strata desktop UI state machine.
+pub enum Msg {
+    Navigate { route: strata_core.AppRoute },
+    SelectRemote { id: str },
+    SetStorageMode { mode: strata_core.StorageMode },
+    SetMirrorDir { dir: strata_core.MirrorDirection },
+    SetCacheMode { mode: strata_core.VfsCacheMode },
+    SetCacheLimitGib { gib: u32 },
+    ToggleSelectiveSync,
+    TogglePin { rel_path: str },
+    UndoLastPin,
+    DismissToast,
+    SetSearch { query: str },
+    ToggleTheme,
+    SetTheme { polarity: strata_core.ThemePolarity },
+    ToggleMotion,
+    ToggleHub,
+    TogglePauseTransfers,
+    SetActivityTab { tab: ActivityTab },
+    OpenOverlay { overlay: ActiveOverlay },
+    CloseOverlay,
+    SelectNode { rel_path: str },
+    SetViewState { state: ViewDataState },
+    ResolveConflict { id: str, resolution: strata_core.ConflictResolution },
+    RetryFailed,
+    PurgeCache,
+    SetOnboardProvider { kind: strata_core.ProviderKind },
+    SetOnboardStep { step: u8 },
+    SetOnboardName { name: str },
+    SetOnboardEndpoint { endpoint: str },
+    ToggleOnboardVault,
+    SetOnboardPassphrase { value: str },
+    SetOnboardSalt { value: str },
+    SubmitOnboarding,
+    CancelOnboarding,
+    ToggleAutostart,
+    RunDoctor,
+    SaveSettings,
+    DiscardSettings,
+    SetPaletteQuery { query: str },
+    Noop,
+}
+
+/// Complete client-side UI state for all routes, overlays, and diagnostics.
+pub struct AppState {
+    pub route: strata_core.AppRoute,
+    pub overlay: ActiveOverlay,
+    pub view_state: ViewDataState,
+    pub activity_tab: ActivityTab,
+    pub theme: strata_core.ThemePolarity,
+    pub motion: strata_core.MotionPref,
+    pub remotes: Vec<strata_core.RemoteConfig>,
+    pub active_remote_id: str,
+    pub nodes: Vec<strata_core.FolderNode>,
+    pub selected_node_path: str,
+    pub transfers: Vec<strata_core.TransferItem>,
+    pub conflicts: Vec<strata_core.ConflictItem>,
+    pub logs: Vec<strata_core.ActivityLogEntry>,
+    pub telemetry: strata_core.EngineTelemetry,
+    pub bandwidth_kbps: [u64; 12],
+    pub search_query: str,
+    pub palette_query: str,
+    pub selective_sync: bool,
+    pub hub_expanded: bool,
+    pub transfers_paused: bool,
+    pub toast_msg: Option<str>,
+    pub undo_pin_rel_path: Option<str>,
+    pub undo_pin_prev: bool,
+    pub onboard_step: u8,
+    pub onboard_provider: strata_core.ProviderKind,
+    pub onboard_name: str,
+    pub onboard_endpoint: str,
+    pub onboard_vault_enabled: bool,
+    pub onboard_passphrase: str,
+    pub onboard_salt: str,
+    pub onboard_wipe_count: u32,
+    pub cache_limit_gib: u32,
+    pub draft_cache_limit_gib: u32,
+    pub ignore_preview: str,
+    pub autostart: bool,
+    pub draft_autostart: bool,
+    pub is_dirty: bool,
+    pub keyring_status: str,
+    pub mount_backend_status: str,
+    pub doctor_ran: bool,
+    pub engine_status: str,
+}
+
+/// Resolves responsive layout mode for viewport width in logical points.
+pub fn layout_mode_for_width(vw: f32) -> LayoutMode {
+    if vw >= 1180.0 {
+        LayoutMode.ThreeCol
+    } else if vw >= 1024.0 {
+        LayoutMode.TwoCol
+    } else {
+        LayoutMode.SingleCol
+    }
+}
+
+/// Returns true when the right Inspector column renders inline inside the split shell.
+pub fn inspector_inline_open(s: AppState, vw: f32) -> bool {
+    match layout_mode_for_width(vw) {
+        LayoutMode.ThreeCol => s.route == strata_core.AppRoute.Explorer,
+        LayoutMode.TwoCol => false,
+        LayoutMode.SingleCol => false,
+    }
+}
+
+/// Returns true when the left navigation sidebar renders inline.
+pub fn sidebar_inline_open(vw: f32) -> bool {
+    vw >= 1024.0
+}
+
+/// Overwrites ephemeral secret buffers and replaces them with empty strings.
+pub fn wipe_onboarding_secrets(mut s: AppState) {
+    let had_secret = std.text.len(s.onboard_passphrase) > 0u64 || std.text.len(s.onboard_salt) > 0u64
+    s.onboard_passphrase = std.text.with_capacity(0u64)
+    s.onboard_salt = std.text.with_capacity(0u64)
+    if had_secret {
+        s.onboard_wipe_count = s.onboard_wipe_count + 1u32
+    }
+}
+
+/// Returns the active remote index inside `s.remotes`, defaulting to `0`.
+pub fn active_remote_index(s: AppState) -> u64 {
+    let i: u64 = 0u64
+    while i < s.remotes.len() {
+        if s.remotes[i].id == s.active_remote_id {
+            return i
+        }
+        i = i + 1u64
+    }
+    0u64
+}
+
+/// Returns the currently active `RemoteConfig`.
+pub fn active_remote(s: AppState) -> strata_core.RemoteConfig {
+    let idx = active_remote_index(s)
+    s.remotes[idx].clone()
+}

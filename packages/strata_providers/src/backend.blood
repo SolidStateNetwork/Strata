@@ -1,0 +1,285 @@
+/// Shared provider backend contract, error taxonomy, remote metadata types, and pure helpers.
+namespace strata_providers
+
+/// Typed failure modes returned by cloud provider adapters and protocol parsers.
+@derive(std.Eq, std.Show)
+pub enum ProviderError {
+    Unauthorized { detail: str },
+    NotFound { detail: str },
+    RateLimited { detail: str },
+    Network { detail: str },
+    InvalidResponse { detail: str },
+    Conflict { detail: str },
+    Unsupported { detail: str },
+    InvalidState { detail: str },
+}
+
+/// Metadata describing a single remote file or directory object.
+@derive(std.Eq, std.Show)
+pub struct RemoteObject {
+    pub path: str,
+    pub size_bytes: u64,
+    pub etag: str,
+    pub mtime_unix: i64,
+    pub is_dir: bool,
+}
+
+/// Storage quota snapshot reported by a cloud provider.
+@derive(std.Eq, std.Show, Copy)
+pub struct QuotaInfo {
+    pub used_bytes: u64,
+    pub total_bytes: u64,
+}
+
+/// Saturating remaining storage capacity in bytes.
+pub fn QuotaInfo.available_bytes(q: QuotaInfo) -> u64 {
+    if q.total_bytes >= q.used_bytes {
+        q.total_bytes - q.used_bytes
+    } else {
+        0u64
+    }
+}
+
+/// Inclusive HTTP byte range (`start..=end_inclusive`).
+@derive(std.Eq, std.Show, Copy)
+pub struct ByteRange {
+    pub start: u64,
+    pub end_inclusive: u64,
+}
+
+/// Number of bytes covered by `range`, returning `0` when `start > end_inclusive`.
+pub fn ByteRange.len(r: ByteRange) -> u64 {
+    if r.end_inclusive >= r.start {
+        (r.end_inclusive - r.start) + 1u64
+    } else {
+        0u64
+    }
+}
+
+/// Formats `range` as an RFC 9110 `Range` header value (`bytes=start-end`).
+pub fn ByteRange.to_http_header(r: ByteRange) -> str {
+    "bytes=${r.start}-${r.end_inclusive}"
+}
+
+/// Uniform asynchronous/blocking backend seam implemented by cloud transports and test doubles.
+pub service CloudBackend {
+    /// Lists objects matching `prefix`.
+    fn list_objects(prefix: str) -> Vec<RemoteObject> fails { ProviderError };
+    /// Fetches metadata for a single remote object at `path`.
+    fn stat_object(path: str) -> RemoteObject fails { ProviderError };
+    /// Reads an inclusive byte range from `path`.
+    fn read_range(path: str, range: ByteRange) -> Vec<u8> fails { ProviderError };
+    /// Uploads or replaces `path` with `data` and returns the stored object metadata.
+    fn write_object(path: str, data: [u8]) -> RemoteObject fails { ProviderError };
+    /// Moves or renames an object from `src` to `dst`.
+    fn move_object(src: str, dst: str) -> RemoteObject fails { ProviderError };
+    /// Removes the object at `path`.
+    fn delete_object(path: str) fails { ProviderError };
+    /// Queries account or bucket storage quota usage.
+    fn fetch_quota() -> QuotaInfo fails { ProviderError };
+}
+
+/// Trims leading and trailing ASCII slash bytes from a remote path.
+pub fn normalize_remote_path(raw: str) -> str {
+    let bytes: [u8] = raw
+    let start: u64 = 0u64
+    let end: u64 = bytes.len
+    while start < end && bytes[start] == '/' {
+        start += 1u64
+    }
+    while end > start && bytes[end - 1u64] == '/' {
+        end -= 1u64
+    }
+    std.text.from_utf8_lossy(bytes[start..end])
+}
+
+/// Lowercases ASCII uppercase letters (`A-Z`) while leaving all other bytes unchanged.
+pub fn ascii_lower(s: str) -> str {
+    let bytes: [u8] = s
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    out.reserve(bytes.len)
+    let i: u64 = 0u64
+    while i < bytes.len {
+        let b: u8 = bytes[i]
+        if b >= 'A' && b <= 'Z' {
+            out.push_byte(b + 32u8)
+        } else {
+            out.push_byte(b)
+        }
+        i += 1u64
+    }
+    out.into_str_lossy()
+}
+
+/// Strips a single matching pair of surrounding double quotes (`"..."`) if present.
+pub fn strip_quotes(s: str) -> str {
+    let trimmed: str = std.text.trim(s)
+    let bytes: [u8] = trimmed
+    if bytes.len >= 2u64 && bytes[0u64] == '"' && bytes[bytes.len - 1u64] == '"' {
+        std.text.from_utf8_lossy(bytes[1u64..bytes.len - 1u64])
+    } else {
+        trimmed
+    }
+}
+
+/// Percent-encodes a URI path while preserving `/` separators (RFC 3986 unreserved plus `/`).
+pub fn encode_uri_path(path: str) -> str {
+    let bytes: [u8] = path
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    out.reserve(bytes.len)
+    let i: u64 = 0u64
+    while i < bytes.len {
+        let b: u8 = bytes[i]
+        let keep: bool = (b >= 'A' && b <= 'Z')
+            || (b >= 'a' && b <= 'z')
+            || (b >= '0' && b <= '9')
+            || b == '-' || b == '_' || b == '.' || b == '~' || b == '/'
+        if keep {
+            out.push_byte(b)
+        } else {
+            out.push_byte('%')
+            out.push_byte(std.enc.hex_digit_upper((b >> 4u8).to_u64()))
+            out.push_byte(std.enc.hex_digit_upper((b & 0x0Fu8).to_u64()))
+        }
+        i += 1u64
+    }
+    out.into_str_lossy()
+}
+
+/// Parses an unsigned decimal integer slice from `bytes[start..start+count]`.
+priv fn parse_digits_i64(bytes: [u8], start: u64, count: u64) -> Option<i64> {
+    if start + count > bytes.len {
+        return .None
+    }
+    let acc: i64 = 0i64
+    let i: u64 = 0u64
+    while i < count {
+        let b: u8 = bytes[start + i]
+        if b < '0' || b > '9' {
+            return .None
+        }
+        acc = acc * 10i64 + (b - '0').to_i64()
+        i += 1u64
+    }
+    .Some(acc)
+}
+
+/// Computes Unix days since 1970-01-01 using Howard Hinnant's proleptic Gregorian formula.
+priv fn days_from_civil(year: i64, month: i64, day: i64) -> i64 {
+    let y: i64 = if month <= 2i64 { year - 1i64 } else { year }
+    let era: i64 = (if y >= 0i64 { y } else { y - 399i64 }) / 400i64
+    let yoe: i64 = y - era * 400i64
+    let m_adj: i64 = if month > 2i64 { month - 3i64 } else { month + 9i64 }
+    let doy: i64 = (153i64 * m_adj + 2i64) / 5i64 + day - 1i64
+    let doe: i64 = yoe * 365i64 + yoe / 4i64 - yoe / 100i64 + doy
+    era * 146097i64 + doe - 719468i64
+}
+
+/// Parses an RFC 3339 timestamp (`YYYY-MM-DDTHH:MM:SS[...][Z|+-HH:MM]`) to Unix seconds.
+/// Returns `0` when the timestamp is empty or malformed.
+pub fn parse_rfc3339_unix(s: str) -> i64 {
+    let trimmed: str = std.text.trim(s)
+    let b: [u8] = trimmed
+    if b.len < 19u64 {
+        return 0i64
+    }
+    if b[4u64] != '-' || b[7u64] != '-' || (b[10u64] != 'T' && b[10u64] != 't' && b[10u64] != ' ')
+        || b[13u64] != ':' || b[16u64] != ':' {
+        return 0i64
+    }
+    let year: i64 = parse_digits_i64(b, 0u64, 4u64) ?? return 0i64
+    let month: i64 = parse_digits_i64(b, 5u64, 2u64) ?? return 0i64
+    let day: i64 = parse_digits_i64(b, 8u64, 2u64) ?? return 0i64
+    let hour: i64 = parse_digits_i64(b, 11u64, 2u64) ?? return 0i64
+    let min: i64 = parse_digits_i64(b, 14u64, 2u64) ?? return 0i64
+    let sec: i64 = parse_digits_i64(b, 17u64, 2u64) ?? return 0i64
+    if month < 1i64 || month > 12i64 || day < 1i64 || day > 31i64 || hour > 23i64 || min > 59i64 || sec > 60i64 {
+        return 0i64
+    }
+    let base: i64 = days_from_civil(year, month, day) * 86400i64 + hour * 3600i64 + min * 60i64 + sec
+    let idx: u64 = 19u64
+    if idx < b.len && b[idx] == '.' {
+        idx += 1u64
+        while idx < b.len && b[idx] >= '0' && b[idx] <= '9' {
+            idx += 1u64
+        }
+    }
+    if idx >= b.len || b[idx] == 'Z' || b[idx] == 'z' {
+        return base
+    }
+    if (b[idx] == '+' || b[idx] == '-') && idx + 6u64 <= b.len && b[idx + 3u64] == ':' {
+        let off_h: i64 = parse_digits_i64(b, idx + 1u64, 2u64) ?? return base
+        let off_m: i64 = parse_digits_i64(b, idx + 4u64, 2u64) ?? return base
+        let off_s: i64 = off_h * 3600i64 + off_m * 60i64
+        return if b[idx] == '+' { base - off_s } else { base + off_s }
+    }
+    base
+}
+
+/// Converts a 3-letter English month abbreviation to `1..=12`, or `0` if unrecognized.
+priv fn month_from_abbr(m: str) -> i64 {
+    let low: str = ascii_lower(m)
+    if low == "jan" { 1i64 }
+    else if low == "feb" { 2i64 }
+    else if low == "mar" { 3i64 }
+    else if low == "apr" { 4i64 }
+    else if low == "may" { 5i64 }
+    else if low == "jun" { 6i64 }
+    else if low == "jul" { 7i64 }
+    else if low == "aug" { 8i64 }
+    else if low == "sep" { 9i64 }
+    else if low == "oct" { 10i64 }
+    else if low == "nov" { 11i64 }
+    else if low == "dec" { 12i64 }
+    else { 0i64 }
+}
+
+/// Parses an HTTP-date (IMF-fixdate, e.g. `Wed, 21 Oct 2015 07:28:00 GMT`) or RFC 3339 timestamp.
+pub fn parse_http_or_rfc3339_unix(s: str) -> i64 {
+    let trimmed: str = std.text.trim(s)
+    if trimmed.len == 0u64 {
+        return 0i64
+    }
+    let iso: i64 = parse_rfc3339_unix(trimmed)
+    if iso != 0i64 {
+        return iso
+    }
+    // IMF-fixdate: "Day, DD Mon YYYY HH:MM:SS GMT"
+    let parts: Vec<str> = std.text.split_whitespace(trimmed)
+    if parts.len() < 5u64 {
+        return 0i64
+    }
+    let offset: u64 = if std.text.ends_with(parts[0u64], ",") { 1u64 } else { 0u64 }
+    if parts.len() < offset + 4u64 {
+        return 0i64
+    }
+    let day_b: [u8] = parts[offset]
+    let day: i64 = parse_digits_i64(day_b, 0u64, day_b.len) ?? return 0i64
+    let month: i64 = month_from_abbr(parts[offset + 1u64])
+    let year_b: [u8] = parts[offset + 2u64]
+    let year: i64 = parse_digits_i64(year_b, 0u64, year_b.len) ?? return 0i64
+    let hms: [u8] = parts[offset + 3u64]
+    if month == 0i64 || hms.len < 8u64 || hms[2u64] != ':' || hms[5u64] != ':' {
+        return 0i64
+    }
+    let hour: i64 = parse_digits_i64(hms, 0u64, 2u64) ?? return 0i64
+    let min: i64 = parse_digits_i64(hms, 3u64, 2u64) ?? return 0i64
+    let sec: i64 = parse_digits_i64(hms, 6u64, 2u64) ?? return 0i64
+    days_from_civil(year, month, day) * 86400i64 + hour * 3600i64 + min * 60i64 + sec
+}
+
+/// Checks byte-slice equality in constant time relative to slice length.
+pub fn constant_time_eq_str(a: str, b: str) -> bool {
+    let ab: [u8] = a
+    let bb: [u8] = b
+    if ab.len != bb.len {
+        return false
+    }
+    let diff: u8 = 0u8
+    let i: u64 = 0u64
+    while i < ab.len {
+        diff = diff | (ab[i] ^ bb[i])
+        i += 1u64
+    }
+    diff == 0u8
+}

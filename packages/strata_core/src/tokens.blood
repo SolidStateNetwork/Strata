@@ -1,0 +1,94 @@
+namespace strata_core
+
+/// Dual-theme palette derived from DESIGN.md v2, storing linear RGBA colors
+/// backed by Blood's `color.Rgba` type.
+@derive(Eq)
+pub struct Palette {
+    pub canvas: color.Rgba,
+    pub surface: color.Rgba,
+    pub elevated: color.Rgba,
+    pub border: color.Rgba,
+    pub text_primary: color.Rgba,
+    pub text_muted: color.Rgba,
+    pub accent: color.Rgba,
+    pub indicator: color.Rgba,
+    pub accent_fg: color.Rgba,
+    pub success: color.Rgba,
+    pub danger: color.Rgba,
+}
+
+/// Converts a `0xRRGGBB` sRGB hex literal to linear `color.Rgb`.
+pub fn rgb_from_hex(hex: u32) -> color.Rgb {
+    let r: u8 = ((hex >> 16u32) & 0xFFu32).to_u8()
+    let g: u8 = ((hex >> 8u32) & 0xFFu32).to_u8()
+    let b: u8 = (hex & 0xFFu32).to_u8()
+    color.Rgb.from_srgb_u8(r, g, b)
+}
+
+/// Converts a `0xRRGGBB` sRGB hex literal to opaque linear `color.Rgba`.
+pub fn rgba_from_hex(hex: u32) -> color.Rgba {
+    rgb_from_hex(hex).with_alpha(1.0)
+}
+
+/// Obsidian Dark palette (DESIGN.md v2).
+pub fn Palette.dark() -> Palette {
+    Palette {
+        canvas: rgba_from_hex(0x0C0D0Fu32),
+        surface: rgba_from_hex(0x141619u32),
+        elevated: rgba_from_hex(0x1C1F24u32),
+        border: rgba_from_hex(0x262A31u32),
+        text_primary: rgba_from_hex(0xF3F4F6u32),
+        text_muted: rgba_from_hex(0x9CA3AFu32),
+        accent: rgba_from_hex(0xF59E0Bu32),
+        indicator: rgba_from_hex(0xF59E0Bu32),
+        accent_fg: rgba_from_hex(0x0C0D0Fu32),
+        success: rgba_from_hex(0x34D399u32),
+        danger: rgba_from_hex(0xF87171u32),
+    }
+}
+
+/// Neutral Paper Light palette (DESIGN.md v2).
+pub fn Palette.light() -> Palette {
+    Palette {
+        canvas: rgba_from_hex(0xFAFAFAu32),
+        surface: rgba_from_hex(0xFFFFFFu32),
+        elevated: rgba_from_hex(0xF3F4F6u32),
+        border: rgba_from_hex(0xE4E4E7u32),
+        text_primary: rgba_from_hex(0x111827u32),
+        text_muted: rgba_from_hex(0x52525Bu32),
+        accent: rgba_from_hex(0xB45309u32),
+        indicator: rgba_from_hex(0xD97706u32),
+        accent_fg: rgba_from_hex(0xFFFFFFu32),
+        success: rgba_from_hex(0x047857u32),
+        danger: rgba_from_hex(0xB91C1Cu32),
+    }
+}
+
+/// Resolves the active palette for a user polarity preference.
+pub fn Palette.for_polarity(polarity: ThemePolarity, system_is_dark: bool) -> Palette {
+    match polarity {
+        ThemePolarity.Dark => Palette.dark(),
+        ThemePolarity.Light => Palette.light(),
+        ThemePolarity.System => if system_is_dark { Palette.dark() } else { Palette.light() },
+    }
+}
+
+/// WCAG 2.1 relative luminance of a linear sRGB color.
+pub fn relative_luminance(c: color.Rgb) -> f64 {
+    c.relative_luminance()
+}
+
+/// WCAG 2.1 contrast ratio `(L1 + 0.05) / (L2 + 0.05)` in `[1.0, 21.0]`.
+pub fn contrast_ratio(fg: color.Rgb, bg: color.Rgb) -> f64 {
+    color.contrast_ratio(fg, bg)
+}
+
+/// Returns `true` when `fg` on `bg` meets WCAG 2.1 AA normal text contrast (`>= 4.5:1`).
+pub fn meets_aa_text(fg: color.Rgb, bg: color.Rgb) -> bool {
+    contrast_ratio(fg, bg) >= 4.5
+}
+
+/// Returns `true` when `fg` on `bg` meets WCAG 2.1 AA non-text UI contrast (`>= 3.0:1`).
+pub fn meets_aa_ui(fg: color.Rgb, bg: color.Rgb) -> bool {
+    contrast_ratio(fg, bg) >= 3.0
+}

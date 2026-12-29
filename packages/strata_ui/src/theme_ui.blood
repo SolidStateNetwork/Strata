@@ -1,0 +1,120 @@
+namespace strata_ui
+
+/// Resolved UI theme wrapping DESIGN.md v2 tokens from `strata_core.Palette`.
+@derive(Copy)
+pub struct UiTheme {
+    pub is_dark: bool,
+    pub kind: ui.tokens.Theme,
+    pub canvas: ui.Color,
+    pub surface: ui.Color,
+    pub elevated: ui.Color,
+    pub border: ui.Color,
+    pub text_primary: ui.Color,
+    pub text_muted: ui.Color,
+    pub accent: ui.Color,
+    pub indicator: ui.Color,
+    pub accent_fg: ui.Color,
+    pub success: ui.Color,
+    pub danger: ui.Color,
+}
+
+/// Builds a `UiTheme` from a user polarity preference without requiring a direct `color` dep.
+pub fn resolve_theme(polarity: strata_core.ThemePolarity) -> UiTheme {
+    let is_dark = match polarity {
+        strata_core.ThemePolarity.Dark => true,
+        strata_core.ThemePolarity.Light => false,
+        strata_core.ThemePolarity.System => true,
+    }
+    let pal = strata_core.Palette.for_polarity(polarity, true)
+    UiTheme {
+        is_dark,
+        kind: if is_dark { ui.tokens.Theme.Dark } else { ui.tokens.Theme.Light },
+        canvas: ui.Color { r: pal.canvas.r, g: pal.canvas.g, b: pal.canvas.b, a: pal.canvas.a },
+        surface: ui.Color { r: pal.surface.r, g: pal.surface.g, b: pal.surface.b, a: pal.surface.a },
+        elevated: ui.Color { r: pal.elevated.r, g: pal.elevated.g, b: pal.elevated.b, a: pal.elevated.a },
+        border: ui.Color { r: pal.border.r, g: pal.border.g, b: pal.border.b, a: pal.border.a },
+        text_primary: ui.Color { r: pal.text_primary.r, g: pal.text_primary.g, b: pal.text_primary.b, a: pal.text_primary.a },
+        text_muted: ui.Color { r: pal.text_muted.r, g: pal.text_muted.g, b: pal.text_muted.b, a: pal.text_muted.a },
+        accent: ui.Color { r: pal.accent.r, g: pal.accent.g, b: pal.accent.b, a: pal.accent.a },
+        indicator: ui.Color { r: pal.indicator.r, g: pal.indicator.g, b: pal.indicator.b, a: pal.indicator.a },
+        accent_fg: ui.Color { r: pal.accent_fg.r, g: pal.accent_fg.g, b: pal.accent_fg.b, a: pal.accent_fg.a },
+        success: ui.Color { r: pal.success.r, g: pal.success.g, b: pal.success.b, a: pal.success.a },
+        danger: ui.Color { r: pal.danger.r, g: pal.danger.g, b: pal.danger.b, a: pal.danger.a },
+    }
+}
+
+/// Panel fill with optional border width.
+pub fn panel_style(mut v: ui.View<Msg>, bg: ui.Color, border: ui.Color, border_w: f32, pad: ui.Insets) -> ui.StyleId {
+    v.style(ui.Style { bg: .Some(bg), border: .Some(border), border_w, pad })
+}
+
+/// Rounded card surface with hairline border.
+pub fn card_style(mut v: ui.View<Msg>, th: UiTheme, pad: f32) -> ui.StyleId {
+    v.style(ui.Style {
+        bg: .Some(th.surface),
+        border: .Some(th.border),
+        border_w: 1.0,
+        radius: 6.0,
+        pad: ui.Insets.all(pad),
+    })
+}
+
+/// Interactive chip/button style (secondary tone).
+pub fn btn_secondary(mut v: ui.View<Msg>, th: UiTheme) -> ui.StyleId {
+    let hover = ui.Color.over_srgb(th.elevated, th.text_primary, 0.08)
+    let press = ui.Color.over_srgb(th.elevated, th.text_primary, 0.14)
+    v.style(ui.Style {
+        bg: .Some(th.elevated),
+        hover_bg: .Some(hover),
+        pressed_bg: .Some(press),
+        border: .Some(th.border),
+        border_w: 1.0,
+        color: .Some(th.text_primary),
+        radius: 6.0,
+        pad: ui.Insets.xy(10.0, 5.0),
+        font: ui.Font { size_pt: 12.0 },
+    })
+}
+
+/// Primary accent CTA button style.
+pub fn btn_primary(mut v: ui.View<Msg>, th: UiTheme) -> ui.StyleId {
+    let hover = ui.Color.over_srgb(th.accent, th.text_primary, 0.10)
+    v.style(ui.Style {
+        bg: .Some(th.accent),
+        hover_bg: .Some(hover),
+        color: .Some(th.accent_fg),
+        radius: 6.0,
+        pad: ui.Insets.xy(12.0, 6.0),
+        font: ui.Font { size_pt: 12.0 },
+    })
+}
+
+/// Text style helper with explicit color and size.
+pub fn text_style(mut v: ui.View<Msg>, color: ui.Color, size_pt: f32) -> ui.StyleId {
+    v.style(ui.Style { color: .Some(color), font: ui.Font { size_pt } })
+}
+
+/// Monospace/tabular style for sizes, ETAs, and speeds.
+pub fn mono_style(mut v: ui.View<Msg>, color: ui.Color, size_pt: f32) -> ui.StyleId {
+    v.style(ui.Style { color: .Some(color), font: ui.Font { size_pt, tabular_digits: true } })
+}
+
+/// Compact badge pill style.
+pub fn badge_style(mut v: ui.View<Msg>, bg: ui.Color, fg: ui.Color, border: ui.Color) -> ui.StyleId {
+    v.style(ui.Style {
+        bg: .Some(bg),
+        color: .Some(fg),
+        border: .Some(border),
+        border_w: 1.0,
+        radius: 4.0,
+        pad: ui.Insets.xy(6.0, 2.0),
+        font: ui.Font { size_pt: 10.0 },
+    })
+}
+
+/// Computes a clamped ratio in `[0.0, 1.0]`.
+pub fn quota_ratio(used: u64, limit: u64) -> f32 {
+    if limit == 0u64 { return 0.0 }
+    let r = used.to_f64() / limit.to_f64()
+    if r < 0.0 { 0.0 } else if r > 1.0 { 1.0 } else { r.to_f32() }
+}

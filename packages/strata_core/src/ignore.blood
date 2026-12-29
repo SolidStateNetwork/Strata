@@ -1,0 +1,151 @@
+namespace strata_core
+
+/// Default ignore rules applied during sync scanning.
+pub fn default_ignore_patterns() -> Vec<str> {
+    ["*.tmp", ".DS_Store", "Thumbs.db", "~$*", "node_modules/", ".git/"]
+}
+
+priv fn is_ascii_alpha_byte(b: u8) -> bool {
+    (b >= 65u8 && b <= 90u8) || (b >= 97u8 && b <= 122u8)
+}
+
+priv fn is_sep(b: u8) -> bool {
+    b == 47u8 || b == 92u8
+}
+
+/// Validates that `raw` is a safe, non-empty relative path contained within the sync root.
+/// Rejects empty strings, NUL bytes, leading `/` or `\`, Windows drive prefixes (`C:`),
+/// and `..` traversal segments.
+pub fn validate_relative_path(raw: str) -> bool {
+    let n: u64 = std.text.len(raw)
+    if n == 0u64 { return false }
+    let first: u8 = std.text.byte(raw, 0u64)
+    if is_sep(first) { return false }
+    if n >= 2u64 && is_ascii_alpha_byte(first) && std.text.byte(raw, 1u64) == 58u8 {
+        return false
+    }
+    let ok: bool = loop (i: u64 = 0u64, seg_start: u64 = 0u64) {
+        if i == n {
+            if i - seg_start == 2u64
+                && std.text.byte(raw, seg_start) == 46u8
+                && std.text.byte(raw, seg_start + 1u64) == 46u8
+            {
+                break false
+            }
+            break true
+        }
+        let b: u8 = std.text.byte(raw, i)
+        if b == 0u8 { break false }
+        if is_sep(b) {
+            if i - seg_start == 2u64
+                && std.text.byte(raw, seg_start) == 46u8
+                && std.text.byte(raw, seg_start + 1u64) == 46u8
+            {
+                break false
+            }
+            continue(i + 1u64, i + 1u64)
+        }
+        continue(i + 1u64, seg_start)
+    }
+    ok
+}
+
+priv fn slice_eq(s: str, s_start: u64, s_end: u64, p: str, p_start: u64, p_end: u64) -> bool {
+    let slen: u64 = s_end - s_start
+    if slen != p_end - p_start { return false }
+    loop (i: u64 = 0u64) {
+        if i >= slen { break true }
+        if std.text.byte(s, s_start + i) != std.text.byte(p, p_start + i) { break false }
+        continue(i + 1u64)
+    }
+}
+
+priv fn glob_match_range(
+    text: str,
+    t_start: u64,
+    t_end: u64,
+    pat: str,
+    p_start: u64,
+    p_end: u64,
+) -> bool {
+    let has_star: bool = loop (k: u64 = p_start) {
+        if k >= p_end { break false }
+        if std.text.byte(pat, k) == 42u8 { break true }
+        continue(k + 1u64)
+    }
+    if !has_star {
+        return slice_eq(text, t_start, t_end, pat, p_start, p_end)
+    }
+    loop (ti: u64 = t_start, pi: u64 = p_start, star_p: u64 = p_end, star_t: u64 = t_start) {
+        if ti >= t_end {
+            return loop (rk: u64 = pi) {
+                if rk >= p_end { break true }
+                if std.text.byte(pat, rk) != 42u8 { break false }
+                continue(rk + 1u64)
+            }
+        }
+        if pi < p_end && std.text.byte(pat, pi) == 42u8 {
+            continue(ti, pi + 1u64, pi, ti)
+        }
+        if pi < p_end && std.text.byte(pat, pi) == std.text.byte(text, ti) {
+            continue(ti + 1u64, pi + 1u64, star_p, star_t)
+        }
+        if star_p < p_end {
+            let next_t: u64 = star_t + 1u64
+            continue(next_t, star_p + 1u64, star_p, next_t)
+        }
+        break false
+    }
+}
+
+priv fn match_any_segment(rel_path: str, pat: str, pat_end: u64, dir_only: bool) -> bool {
+    let n: u64 = std.text.len(rel_path)
+    loop (i: u64 = 0u64, seg_start: u64 = 0u64) {
+        if i == n {
+            if dir_only { break false }
+            if i > seg_start && glob_match_range(rel_path, seg_start, i, pat, 0u64, pat_end) {
+                break true
+            }
+            break false
+        }
+        if is_sep(std.text.byte(rel_path, i)) {
+            if i > seg_start && glob_match_range(rel_path, seg_start, i, pat, 0u64, pat_end) {
+                break true
+            }
+            continue(i + 1u64, i + 1u64)
+        }
+        continue(i + 1u64, seg_start)
+    }
+}
+
+priv fn matches_pattern(rel_path: str, pat: str) -> bool {
+    let plen: u64 = std.text.len(pat)
+    if plen == 0u64 { return false }
+    let trailing_slash: bool = std.text.byte(pat, plen - 1u64) == 47u8
+    let pat_end: u64 = if trailing_slash { plen - 1u64 } else { plen }
+    if pat_end == 0u64 { return false }
+    if trailing_slash {
+        return match_any_segment(rel_path, pat, pat_end, true)
+    }
+    let has_slash: bool = loop (k: u64 = 0u64) {
+        if k >= pat_end { break false }
+        if std.text.byte(pat, k) == 47u8 { break true }
+        continue(k + 1u64)
+    }
+    if has_slash {
+        return glob_match_range(rel_path, 0u64, std.text.len(rel_path), pat, 0u64, pat_end)
+    }
+    match_any_segment(rel_path, pat, pat_end, false)
+}
+
+/// Returns `true` if `rel_path` matches any glob pattern in `patterns`.
+/// Supports `*`, leading `*.ext`, trailing `/` (directory segment), prefix `~$*`,
+/// and exact filename or segment matches.
+pub fn is_ignored(rel_path: str, patterns: [str]) -> bool {
+    let n: u64 = patterns.len()
+    loop (i: u64 = 0u64) {
+        if i >= n { break false }
+        if matches_pattern(rel_path, patterns[i]) { break true }
+        continue(i + 1u64)
+    }
+}

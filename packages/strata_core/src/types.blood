@@ -1,0 +1,224 @@
+namespace strata_core
+
+/// Cloud or filesystem backend supported by Strata.
+@derive(Eq, Hash, Copy, Show)
+pub enum ProviderKind {
+    S3,
+    WebDav,
+    GoogleDrive,
+    OneDrive,
+    Dropbox,
+    LocalFs,
+}
+
+/// How a mounted folder exposes remote files locally.
+@derive(Eq, Hash, Copy, Show)
+pub enum StorageMode {
+    Stream,
+    Hybrid,
+    Mirror,
+}
+
+/// Direction policy for mirror synchronization.
+@derive(Eq, Hash, Copy, Show)
+pub enum MirrorDirection {
+    Bidirectional,
+    BackupUpload,
+    MirrorDownload,
+}
+
+/// Local VFS cache mode for streamed and hybrid mounts.
+@derive(Eq, Hash, Copy, Show)
+pub enum VfsCacheMode {
+    Minimal,
+    Writes,
+    Full,
+}
+
+/// Live synchronization status of a folder or node.
+@derive(Eq, Hash, Copy, Show)
+pub enum SyncState {
+    Synced,
+    Streaming,
+    Syncing,
+    Conflict,
+    Paused,
+}
+
+/// User-selected resolution for a sync conflict.
+@derive(Eq, Hash, Copy, Show)
+pub enum ConflictResolution {
+    KeepLocal,
+    KeepRemote,
+    KeepBoth,
+}
+
+/// Top-level navigation routes in the Strata desktop shell.
+@derive(Eq, Hash, Copy, Show)
+pub enum AppRoute {
+    Explorer,
+    Activity,
+    Onboarding,
+    Settings,
+}
+
+/// Theme polarity preference.
+@derive(Eq, Hash, Copy, Show)
+pub enum ThemePolarity {
+    Dark,
+    Light,
+    System,
+}
+
+/// Motion sensitivity preference.
+@derive(Eq, Hash, Copy, Show)
+pub enum MotionPref {
+    Full,
+    Reduced,
+}
+
+/// Configuration for a registered storage remote (no raw secrets).
+@derive(Eq)
+pub struct RemoteConfig {
+    pub id: str,
+    pub name: str,
+    pub kind: ProviderKind,
+    pub endpoint: str,
+    pub root_path: str,
+    pub storage_mode: StorageMode,
+    pub mirror_direction: MirrorDirection,
+    pub vfs_cache_mode: VfsCacheMode,
+    pub encrypted: bool,
+    pub mount_point: Option<str>,
+    pub soft_archive: bool,
+}
+
+/// Entry displayed in the Strata Explorer tree and table.
+@derive(Eq)
+pub struct FolderNode {
+    pub rel_path: str,
+    pub name: str,
+    pub is_dir: bool,
+    pub size_bytes: Option<u64>,
+    pub mtime_unix: Option<u64>,
+    pub sync_state: SyncState,
+    pub pinned_offline: bool,
+}
+
+/// Active or queued file transfer row.
+@derive(Eq)
+pub struct TransferItem {
+    pub id: str,
+    pub remote_id: str,
+    pub rel_path: str,
+    pub is_upload: bool,
+    pub bytes_done: u64,
+    pub bytes_total: Option<u64>,
+    pub eta_seconds: Option<u64>,
+    pub active: bool,
+}
+
+/// Detected sync conflict awaiting user resolution.
+@derive(Eq)
+pub struct ConflictItem {
+    pub id: str,
+    pub remote_id: str,
+    pub rel_path: str,
+    pub local_size: Option<u64>,
+    pub remote_size: Option<u64>,
+    pub local_mtime: Option<u64>,
+    pub remote_mtime: Option<u64>,
+    pub suggested_copy: str,
+}
+
+/// Structured audit or activity log entry.
+@derive(Eq)
+pub struct ActivityLogEntry {
+    pub id: u64,
+    pub timestamp_unix: u64,
+    pub level: str,
+    pub scope: str,
+    pub message: str,
+}
+
+/// Snapshot of sync engine metrics shown in the shell and diagnostics.
+@derive(Eq, Copy)
+pub struct EngineTelemetry {
+    pub connected_remotes: u32,
+    pub active_transfers: u32,
+    pub pending_conflicts: u32,
+    pub bytes_up_per_sec: u64,
+    pub bytes_down_per_sec: u64,
+    pub cache_used_bytes: u64,
+    pub cache_limit_bytes: u64,
+}
+
+/// Normalized metadata used by the 3-way reconciliation planner.
+@derive(Eq, Hash)
+pub struct FileMeta {
+    pub path: str,
+    pub size_bytes: u64,
+    pub mtime_unix: u64,
+    pub sha256_hex: str,
+    pub is_dir: bool,
+}
+
+/// Formats an optional byte count using IEC binary units (`B` .. `TiB`).
+pub fn format_bytes(bytes: Option<u64>) -> str {
+    let .Some(value) = bytes else { return "-" }
+    if value < 1024u64 {
+        return "${value} B"
+    }
+    let kib: u64 = 1024u64
+    let mib: u64 = 1024u64 * 1024u64
+    let gib: u64 = 1024u64 * 1024u64 * 1024u64
+    let tib: u64 = 1024u64 * 1024u64 * 1024u64 * 1024u64
+    if value < mib {
+        return format_scaled(value, kib, "KiB")
+    }
+    if value < gib {
+        return format_scaled(value, mib, "MiB")
+    }
+    if value < tib {
+        return format_scaled(value, gib, "GiB")
+    }
+    format_scaled(value, tib, "TiB")
+}
+
+priv fn format_scaled(value: u64, unit: u64, suffix: str) -> str {
+    let whole: u64 = value / unit
+    let rem: u64 = value % unit
+    let tenths: u64 = (rem * 10u64) / unit
+    "${whole}.${tenths} ${suffix}"
+}
+
+/// Formats an optional ETA in seconds as `MM:SS`, or `"-"` when unknown.
+pub fn format_eta(seconds: Option<u64>) -> str {
+    let .Some(total) = seconds else { return "-" }
+    let mins: u64 = total / 60u64
+    let secs: u64 = total % 60u64
+    let mm: str = if mins < 10u64 { "0${mins}" } else { "${mins}" }
+    let ss: str = if secs < 10u64 { "0${secs}" } else { "${secs}" }
+    "${mm}:${ss}"
+}
+
+/// Human-readable label for a storage provider.
+pub fn provider_label(kind: ProviderKind) -> str {
+    match kind {
+        ProviderKind.S3 => "S3 Compatible",
+        ProviderKind.WebDav => "WebDAV",
+        ProviderKind.GoogleDrive => "Google Drive",
+        ProviderKind.OneDrive => "OneDrive",
+        ProviderKind.Dropbox => "Dropbox",
+        ProviderKind.LocalFs => "Local Filesystem",
+    }
+}
+
+/// Human-readable label for a folder storage mode.
+pub fn storage_mode_label(mode: StorageMode) -> str {
+    match mode {
+        StorageMode.Stream => "Stream",
+        StorageMode.Hybrid => "Hybrid",
+        StorageMode.Mirror => "Mirror",
+    }
+}

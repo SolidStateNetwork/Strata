@@ -1,0 +1,198 @@
+namespace strata_ui
+
+/// Builds clean-room seed remotes for initial desktop cockpit rendering.
+priv fn seed_remotes() -> Vec<strata_core.RemoteConfig> {
+    [
+        strata_core.RemoteConfig {
+            id: "gdrive-work",
+            name: "gdrive-work",
+            kind: strata_core.ProviderKind.GoogleDrive,
+            endpoint: "oauth://drive.googleapis.com",
+            root_path: "/",
+            storage_mode: strata_core.StorageMode.Hybrid,
+            mirror_direction: strata_core.MirrorDirection.Bidirectional,
+            vfs_cache_mode: strata_core.VfsCacheMode.Full,
+            encrypted: true,
+            mount_point: .Some("Mounts/gdrive-work"),
+            soft_archive: true,
+        },
+        strata_core.RemoteConfig {
+            id: "s3-archive",
+            name: "s3-archive",
+            kind: strata_core.ProviderKind.S3,
+            endpoint: "https://s3.eu-central.example.invalid",
+            root_path: "/cold-vault",
+            storage_mode: strata_core.StorageMode.Stream,
+            mirror_direction: strata_core.MirrorDirection.BackupUpload,
+            vfs_cache_mode: strata_core.VfsCacheMode.Writes,
+            encrypted: true,
+            mount_point: .Some("Mounts/s3-archive"),
+            soft_archive: true,
+        },
+        strata_core.RemoteConfig {
+            id: "nextcloud-team",
+            name: "nextcloud-team",
+            kind: strata_core.ProviderKind.WebDav,
+            endpoint: "https://dav.team.example.invalid/remote.php/dav",
+            root_path: "/shared",
+            storage_mode: strata_core.StorageMode.Mirror,
+            mirror_direction: strata_core.MirrorDirection.Bidirectional,
+            vfs_cache_mode: strata_core.VfsCacheMode.Full,
+            encrypted: false,
+            mount_point: .Some("Mounts/nextcloud-team"),
+            soft_archive: true,
+        },
+    ]
+}
+
+/// Builds a realistic seed folder hierarchy for the Explorer tree.
+priv fn seed_nodes() -> Vec<strata_core.FolderNode> {
+    [
+        strata_core.FolderNode { rel_path: "Documents", name: "Documents", is_dir: true, size_bytes: .Some(1842000000u64), mtime_unix: .Some(1766950000u64), sync_state: strata_core.SyncState.Synced, pinned_offline: true },
+        strata_core.FolderNode { rel_path: "Documents/Architecture", name: "Architecture", is_dir: true, size_bytes: .Some(428000000u64), mtime_unix: .Some(1766948200u64), sync_state: strata_core.SyncState.Synced, pinned_offline: true },
+        strata_core.FolderNode { rel_path: "Documents/q4-roadmap.pdf", name: "q4-roadmap.pdf", is_dir: false, size_bytes: .Some(8421376u64), mtime_unix: .Some(1766944000u64), sync_state: strata_core.SyncState.Syncing, pinned_offline: true },
+        strata_core.FolderNode { rel_path: "Vault-Keys", name: "Vault-Keys", is_dir: true, size_bytes: .Some(1240000u64), mtime_unix: .Some(1766941000u64), sync_state: strata_core.SyncState.Synced, pinned_offline: true },
+        strata_core.FolderNode { rel_path: "Media", name: "Media", is_dir: true, size_bytes: .Some(24600000000u64), mtime_unix: .Some(1766939000u64), sync_state: strata_core.SyncState.Streaming, pinned_offline: false },
+        strata_core.FolderNode { rel_path: "Media/release-demo.mp4", name: "release-demo.mp4", is_dir: false, size_bytes: .Some(1420000000u64), mtime_unix: .Some(1766936000u64), sync_state: strata_core.SyncState.Streaming, pinned_offline: false },
+        strata_core.FolderNode { rel_path: "Backups/snapshot-2026.tar.zst", name: "snapshot-2026.tar.zst", is_dir: false, size_bytes: .Some(3820000000u64), mtime_unix: .Some(1766932000u64), sync_state: strata_core.SyncState.Syncing, pinned_offline: false },
+        strata_core.FolderNode { rel_path: "Finance/ledger-2026.csv", name: "ledger-2026.csv", is_dir: false, size_bytes: .Some(412000u64), mtime_unix: .Some(1766929000u64), sync_state: strata_core.SyncState.Conflict, pinned_offline: true },
+        strata_core.FolderNode { rel_path: "Archive/old-builds", name: "old-builds", is_dir: true, size_bytes: .Some(9120000000u64), mtime_unix: .Some(1766920000u64), sync_state: strata_core.SyncState.Paused, pinned_offline: false },
+    ]
+}
+
+/// Builds seed transfer items for the TransferConsole queue.
+priv fn seed_transfers() -> Vec<strata_core.TransferItem> {
+    [
+        strata_core.TransferItem { id: "tx-1", remote_id: "gdrive-work", rel_path: "Backups/snapshot-2026.tar.zst", is_upload: true, bytes_done: 2480000000u64, bytes_total: .Some(3820000000u64), eta_seconds: .Some(74u64), active: true },
+        strata_core.TransferItem { id: "tx-2", remote_id: "gdrive-work", rel_path: "Documents/q4-roadmap.pdf", is_upload: false, bytes_done: 6120000u64, bytes_total: .Some(8421376u64), eta_seconds: .Some(4u64), active: true },
+        strata_core.TransferItem { id: "tx-3", remote_id: "s3-archive", rel_path: "Media/release-demo.mp4", is_upload: true, bytes_done: 1420000000u64, bytes_total: .Some(1420000000u64), eta_seconds: .Some(0u64), active: false },
+    ]
+}
+
+/// Builds a seed conflict item requiring user resolution.
+priv fn seed_conflicts() -> Vec<strata_core.ConflictItem> {
+    [
+        strata_core.ConflictItem {
+            id: "cf-1",
+            remote_id: "gdrive-work",
+            rel_path: "Finance/ledger-2026.csv",
+            local_size: .Some(412000u64),
+            remote_size: .Some(409850u64),
+            local_mtime: .Some(1766929000u64),
+            remote_mtime: .Some(1766928420u64),
+            suggested_copy: "Finance/ledger-2026.conflict-20261229.csv",
+        },
+    ]
+}
+
+/// Builds redacted seed activity log entries.
+priv fn seed_logs() -> Vec<strata_core.ActivityLogEntry> {
+    [
+        strata_core.ActivityLogEntry { id: 1u64, timestamp_unix: 1766950120u64, level: "INFO", scope: "mount", message: "Mounted gdrive-work via Hybrid VFS cache (25 GiB limit)" },
+        strata_core.ActivityLogEntry { id: 2u64, timestamp_unix: 1766950080u64, level: "INFO", scope: "vault", message: "Verified SVLT1 envelope header with OS Keyring key <REDACTED>" },
+        strata_core.ActivityLogEntry { id: 3u64, timestamp_unix: 1766949940u64, level: "WARN", scope: "bisync", message: "Conflict detected on Finance/ledger-2026.csv (both sides modified)" },
+        strata_core.ActivityLogEntry { id: 4u64, timestamp_unix: 1766949820u64, level: "INFO", scope: "transfer", message: "Uploaded Media/release-demo.mp4 (1.3 GiB) to s3-archive" },
+        strata_core.ActivityLogEntry { id: 5u64, timestamp_unix: 1766949600u64, level: "INFO", scope: "ignore", message: "Skipped 14 transient files matching .strataignore rules" },
+    ]
+}
+
+/// Creates the default initialized `AppState` with clean-room seed fixtures.
+pub fn seed_state() -> AppState {
+    let engine_msg = strata_engine.engine_ready()
+    let os_tag = std.os.target_os()
+    let mount_status = if os_tag == 1u8 { "Ready (WinFsp probe)" } else { "Ready (FUSE3 / fusermount3)" }
+    let keyring_msg = if os_tag == 1u8 { "Connected (DPAPI)" } else { "Connected (SecretService)" }
+    AppState {
+        route: strata_core.AppRoute.Explorer,
+        overlay: ActiveOverlay.None,
+        view_state: ViewDataState.Populated,
+        activity_tab: ActivityTab.Queue,
+        theme: strata_core.ThemePolarity.Dark,
+        motion: strata_core.MotionPref.Full,
+        remotes: seed_remotes(),
+        active_remote_id: "gdrive-work",
+        nodes: seed_nodes(),
+        selected_node_path: "Documents/q4-roadmap.pdf",
+        transfers: seed_transfers(),
+        conflicts: seed_conflicts(),
+        logs: seed_logs(),
+        telemetry: strata_core.EngineTelemetry {
+            connected_remotes: 3u32,
+            active_transfers: 2u32,
+            pending_conflicts: 1u32,
+            bytes_up_per_sec: 19293798u64,
+            bytes_down_per_sec: 44145049u64,
+            cache_used_bytes: 6979321856u64,
+            cache_limit_bytes: 26843545600u64,
+        },
+        bandwidth_kbps: [12400u64, 18200u64, 24100u64, 31500u64, 28900u64, 42100u64, 39400u64, 36800u64, 44200u64, 41900u64, 38100u64, 43110u64],
+        search_query: "",
+        palette_query: "",
+        selective_sync: true,
+        hub_expanded: false,
+        transfers_paused: false,
+        toast_msg: .None,
+        undo_pin_rel_path: .None,
+        undo_pin_prev: false,
+        onboard_step: 1u8,
+        onboard_provider: strata_core.ProviderKind.S3,
+        onboard_name: "vault-eu-central",
+        onboard_endpoint: "https://s3.eu-central.example.invalid",
+        onboard_vault_enabled: true,
+        onboard_passphrase: "",
+        onboard_salt: "",
+        onboard_wipe_count: 0u32,
+        cache_limit_gib: 25u32,
+        draft_cache_limit_gib: 25u32,
+        ignore_preview: ".git/  node_modules/  *.tmp  *.part  .DS_Store",
+        autostart: true,
+        draft_autostart: true,
+        is_dirty: false,
+        keyring_status: keyring_msg,
+        mount_backend_status: mount_status,
+        doctor_ran: false,
+        engine_status: engine_msg,
+    }
+}
+
+/// Returns the deterministic `AppState` configured for one of the 6 canonical audit targets.
+pub fn state_for_target(slug: str) -> AppState {
+    let s = seed_state()
+    if slug == "explorer-dark" {
+        s.route = strata_core.AppRoute.Explorer
+        s.theme = strata_core.ThemePolarity.Dark
+    } else if slug == "explorer-light" {
+        s.route = strata_core.AppRoute.Explorer
+        s.theme = strata_core.ThemePolarity.Light
+    } else if slug == "activity-dark" {
+        s.route = strata_core.AppRoute.Activity
+        s.theme = strata_core.ThemePolarity.Dark
+        s.hub_expanded = true
+    } else if slug == "onboarding-light" {
+        s.route = strata_core.AppRoute.Onboarding
+        s.theme = strata_core.ThemePolarity.Light
+        s.onboard_step = 2u8
+    } else if slug == "settings-dark" {
+        s.route = strata_core.AppRoute.Settings
+        s.theme = strata_core.ThemePolarity.Dark
+        s.draft_cache_limit_gib = 50u32
+        s.is_dirty = true
+    } else if slug == "settings-light" {
+        s.route = strata_core.AppRoute.Settings
+        s.theme = strata_core.ThemePolarity.Light
+        s.doctor_ran = true
+    }
+    s
+}
+
+/// Returns the 6 canonical audit target slugs.
+pub fn canonical_targets() -> [str; 6] {
+    [
+        "explorer-dark",
+        "explorer-light",
+        "activity-dark",
+        "onboarding-light",
+        "settings-dark",
+        "settings-light",
+    ]
+}

@@ -1,0 +1,231 @@
+/// REST v3/v1.0/v2 JSON decoders and URL builders for Google Drive, OneDrive, and Dropbox.
+namespace strata_providers
+
+/// Helper wrapping JSON parsing failures into `ProviderError.InvalidResponse`.
+priv fn json_err(detail: str) -> ProviderError {
+    ProviderError.InvalidResponse { detail: detail.clone() }
+}
+
+/// Reads a JSON field as `u64` accepting either a number or decimal string (used by Google Drive).
+priv fn cursor_u64_flex(c: std.json.Cursor, key: str) -> u64 fails { ProviderError } {
+    let field: Option<std.json.Cursor> = try {
+        c.get_field(key)?
+    } catch {
+        _ => fail json_err("invalid JSON while reading numeric field ${key}"),
+    }
+    match field {
+        .None => 0u64,
+        .Some(fc) => {
+            let kind: std.json.Kind = try { fc.kind()? } catch { _ => fail json_err("bad kind for ${key}") }
+            match kind {
+                .Number => try { fc.as_u64()? } catch { std.json.Bad { .. } => fail json_err("invalid u64 for ${key}") },
+                .Str => {
+                    let s: str = try { fc.as_str()? } catch { std.json.Bad { .. } => fail json_err("invalid string for ${key}") }
+                    std.text.parse_u64(std.text.trim(s)) ?? 0u64
+                },
+                _ => 0u64,
+            }
+        },
+    }
+}
+
+/// Reads an optional string field from a JSON object cursor.
+priv fn cursor_str_opt(c: std.json.Cursor, key: str) -> str fails { ProviderError } {
+    let field: Option<std.json.Cursor> = try {
+        c.get_field(key)?
+    } catch {
+        _ => fail json_err("invalid JSON while reading field ${key}"),
+    }
+    match field {
+        .None => "",
+        .Some(fc) => {
+            let kind: std.json.Kind = try { fc.kind()? } catch { _ => fail json_err("bad kind for ${key}") }
+            if kind is .Str {
+                try { fc.as_str()? } catch { std.json.Bad { .. } => fail json_err("invalid string value for ${key}") }
+            } else {
+                ""
+            }
+        },
+    }
+}
+
+/// Returns `true` when an object cursor contains a JSON object field named `key`.
+priv fn cursor_has_object(c: std.json.Cursor, key: str) -> bool fails { ProviderError } {
+    let field: Option<std.json.Cursor> = try {
+        c.get_field(key)?
+    } catch {
+        _ => fail json_err("invalid JSON while inspecting object field ${key}"),
+    }
+    match field {
+        .Some(fc) => {
+            let kind: std.json.Kind = try { fc.kind()? } catch { std.json.Bad { .. } => fail json_err("bad kind for ${key}") }
+            kind is .Object
+        },
+        .None => false,
+    }
+}
+
+// --- Google Drive REST v3 ---
+
+/// Builds a Google Drive v3 `files.list` URL scoped to `parent_id`.
+pub fn gdrive_list_url(parent_id: str, page_size: u64) -> str {
+    let pid: str = if parent_id.len == 0u64 { "root" } else { parent_id }
+    let limit: u64 = if page_size == 0u64 { 100u64 } else { page_size }
+    let url: str = "https://www.googleapis.com/drive/v3/files?"
+    std.url.push_query(mut url, "q", "'${pid}' in parents and trashed = false", std.url.QueryEncoding.Percent)
+    url = "${url}&"
+    std.url.push_query(mut url, "pageSize", "${limit}", std.url.QueryEncoding.Percent)
+    url = "${url}&"
+    std.url.push_query(mut url, "fields", "files(id,name,mimeType,size,modifiedTime,md5Checksum)", std.url.QueryEncoding.Percent)
+    url
+}
+
+/// Builds a Google Drive v3 media download URL for `file_id`.
+pub fn gdrive_download_url(file_id: str) -> str {
+    let enc: str = ""
+    std.url.encode_component(mut enc, file_id)
+    "https://www.googleapis.com/drive/v3/files/${enc}?alt=media"
+}
+
+/// Returns the Google Drive v3 storage quota endpoint URL.
+pub fn gdrive_quota_url() -> str {
+    "https://www.googleapis.com/drive/v3/about?fields=storageQuota"
+}
+
+/// Parses a Google Drive v3 `files.list` JSON payload into `RemoteObject` entries.
+pub fn parse_gdrive_files_json(body: str) -> Vec<RemoteObject> fails { ProviderError } {
+    let root: std.json.Cursor = std.json.Cursor.new(body)
+    let files_c: std.json.Cursor = try { root.field("files")? } catch { _ => fail json_err("Google Drive response missing files array") }
+    let out: Vec<RemoteObject> = []
+    loop {
+        let next: Option<std.json.Cursor> = try { files_c.next_elem()? } catch { _ => fail json_err("malformed Google Drive files array") }
+        match next {
+            .None => break,
+            .Some(item) => {
+                let name: str = cursor_str_opt(item, "name")?
+                let is_dir: bool = cursor_str_opt(item, "mimeType")? == "application/vnd.google-apps.folder"
+                let size_bytes: u64 = if is_dir { 0u64 } else { cursor_u64_flex(item, "size")? }
+                let etag: str = cursor_str_opt(item, "md5Checksum")?
+                let mtime_str: str = cursor_str_opt(item, "modifiedTime")?
+                if name.len > 0u64 {
+                    out.push(RemoteObject { path: normalize_remote_path(name), size_bytes, etag, mtime_unix: parse_rfc3339_unix(mtime_str), is_dir })
+                }
+            },
+        }
+    }
+    out
+}
+
+/// Parses a Google Drive v3 `about?fields=storageQuota` JSON payload into `QuotaInfo`.
+pub fn parse_gdrive_quota_json(body: str) -> QuotaInfo fails { ProviderError } {
+    let root: std.json.Cursor = std.json.Cursor.new(body)
+    let q: std.json.Cursor = try { root.field("storageQuota")? } catch { _ => fail json_err("Google Drive quota missing storageQuota") }
+    QuotaInfo { used_bytes: cursor_u64_flex(q, "usage")?, total_bytes: cursor_u64_flex(q, "limit")? }
+}
+
+// --- Microsoft OneDrive Graph v1.0 ---
+
+/// Builds a OneDrive Graph v1.0 directory children listing URL.
+pub fn onedrive_list_url(folder_path: str) -> str {
+    let rel: str = normalize_remote_path(folder_path)
+    if rel.len == 0u64 {
+        "https://graph.microsoft.com/v1.0/me/drive/root/children"
+    } else {
+        let enc: str = encode_uri_path(rel)
+        "https://graph.microsoft.com/v1.0/me/drive/root:/${enc}:/children"
+    }
+}
+
+/// Builds a OneDrive Graph v1.0 item content download/upload URL.
+pub fn onedrive_content_url(item_path: str) -> str {
+    let enc: str = encode_uri_path(normalize_remote_path(item_path))
+    "https://graph.microsoft.com/v1.0/me/drive/root:/${enc}:/content"
+}
+
+/// Returns the OneDrive Graph v1.0 drive quota endpoint URL.
+pub fn onedrive_quota_url() -> str {
+    "https://graph.microsoft.com/v1.0/me/drive?$$select=quota"
+}
+
+/// Parses a OneDrive Graph v1.0 `children` JSON payload into `RemoteObject` entries.
+pub fn parse_onedrive_items_json(body: str) -> Vec<RemoteObject> fails { ProviderError } {
+    let root: std.json.Cursor = std.json.Cursor.new(body)
+    let vals: std.json.Cursor = try { root.field("value")? } catch { _ => fail json_err("OneDrive response missing value array") }
+    let out: Vec<RemoteObject> = []
+    loop {
+        let next: Option<std.json.Cursor> = try { vals.next_elem()? } catch { _ => fail json_err("malformed OneDrive value array") }
+        match next {
+            .None => break,
+            .Some(item) => {
+                let name: str = cursor_str_opt(item, "name")?
+                let is_dir: bool = cursor_has_object(item, "folder")?
+                let size_bytes: u64 = if is_dir { 0u64 } else { cursor_u64_flex(item, "size")? }
+                let etag: str = strip_quotes(cursor_str_opt(item, "eTag")?)
+                let mtime_str: str = cursor_str_opt(item, "lastModifiedDateTime")?
+                if name.len > 0u64 {
+                    out.push(RemoteObject { path: normalize_remote_path(name), size_bytes, etag, mtime_unix: parse_rfc3339_unix(mtime_str), is_dir })
+                }
+            },
+        }
+    }
+    out
+}
+
+/// Parses a OneDrive Graph v1.0 drive quota JSON payload into `QuotaInfo`.
+pub fn parse_onedrive_quota_json(body: str) -> QuotaInfo fails { ProviderError } {
+    let root: std.json.Cursor = std.json.Cursor.new(body)
+    let q: std.json.Cursor = try { root.field("quota")? } catch { _ => fail json_err("OneDrive quota missing quota object") }
+    QuotaInfo { used_bytes: cursor_u64_flex(q, "used")?, total_bytes: cursor_u64_flex(q, "total")? }
+}
+
+// --- Dropbox HTTP API v2 ---
+
+/// Returns the Dropbox API v2 `list_folder` URL.
+pub fn dropbox_list_folder_url() -> str {
+    "https://api.dropboxapi.com/2/files/list_folder"
+}
+
+/// Returns the Dropbox Content API v2 `download` URL.
+pub fn dropbox_download_url() -> str {
+    "https://content.dropboxapi.com/2/files/download"
+}
+
+/// Returns the Dropbox API v2 `get_space_usage` URL.
+pub fn dropbox_quota_url() -> str {
+    "https://api.dropboxapi.com/2/users/get_space_usage"
+}
+
+/// Parses a Dropbox API v2 `list_folder` JSON payload into `RemoteObject` entries.
+pub fn parse_dropbox_entries_json(body: str) -> Vec<RemoteObject> fails { ProviderError } {
+    let root: std.json.Cursor = std.json.Cursor.new(body)
+    let entries: std.json.Cursor = try { root.field("entries")? } catch { _ => fail json_err("Dropbox response missing entries array") }
+    let out: Vec<RemoteObject> = []
+    loop {
+        let next: Option<std.json.Cursor> = try { entries.next_elem()? } catch { _ => fail json_err("malformed Dropbox entries array") }
+        match next {
+            .None => break,
+            .Some(item) => {
+                let tag: str = cursor_str_opt(item, ".tag")?
+                let path_display: str = cursor_str_opt(item, "path_display")?
+                let chosen: str = if path_display.len > 0u64 { path_display } else { cursor_str_opt(item, "name")? }
+                let is_dir: bool = tag == "folder"
+                let size_bytes: u64 = if is_dir { 0u64 } else { cursor_u64_flex(item, "size")? }
+                let etag: str = cursor_str_opt(item, "rev")?
+                let mtime_str: str = cursor_str_opt(item, "server_modified")?
+                let norm: str = normalize_remote_path(chosen)
+                if norm.len > 0u64 {
+                    out.push(RemoteObject { path: norm, size_bytes, etag, mtime_unix: parse_rfc3339_unix(mtime_str), is_dir })
+                }
+            },
+        }
+    }
+    out
+}
+
+/// Parses a Dropbox API v2 `get_space_usage` JSON payload into `QuotaInfo`.
+pub fn parse_dropbox_quota_json(body: str) -> QuotaInfo fails { ProviderError } {
+    let root: std.json.Cursor = std.json.Cursor.new(body)
+    let used: u64 = cursor_u64_flex(root, "used")?
+    let alloc: std.json.Cursor = try { root.field("allocation")? } catch { _ => fail json_err("Dropbox quota missing allocation object") }
+    QuotaInfo { used_bytes: used, total_bytes: cursor_u64_flex(alloc, "allocated")? }
+}

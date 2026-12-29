@@ -1,0 +1,246 @@
+namespace ssn_blueprint
+
+priv fn cleanroom_blocklist() -> Vec<str> {
+    [
+        std.text.concat("Blueprint-", "Website"),
+        std.text.concat("Blueprint-", "Director"),
+        std.text.concat("Syn", "apse"),
+        std.text.concat("Werk", "blick")
+    ]
+}
+
+priv fn is_crlf_allowed(rel: str) -> bool {
+    rel.ends_with(".ps1") || rel.ends_with(".bat") || rel.ends_with(".cmd") || rel.ends_with(".wxs")
+}
+
+priv fn is_scannable_text(rel: str) -> bool {
+    rel.ends_with(".blood") || rel.ends_with(".md") || rel.ends_with(".mdc")
+        || rel.ends_with(".json") || rel.ends_with(".yml") || rel.ends_with(".yaml")
+        || rel.ends_with(".sh") || rel.ends_with(".ps1") || rel.ends_with(".c") || rel.ends_with(".h")
+}
+
+priv fn has_block_comment(raw: str) -> bool {
+    let n = raw.len()
+    let i: u64 = 0
+    let in_str = false
+    while i + 1 < n {
+        let c = raw.byte(i)
+        if in_str {
+            if c == 92u8 { i = i + 2; continue }
+            if c == 34u8 { in_str = false }
+            i = i + 1
+            continue
+        }
+        if c == 34u8 {
+            in_str = true; i = i + 1; continue
+        }
+        if c == 47u8 && raw.byte(i + 1) == 47u8 {
+            while i < n && raw.byte(i) != 10u8 { i = i + 1 }
+            continue
+        }
+        if c == 47u8 && raw.byte(i + 1) == 42u8 {
+            return true
+        }
+        i = i + 1
+    }
+    false
+}
+
+priv fn check_markdown_links(root: str, rel: str, raw: str) -> Vec<str> needs { std.sys.Fs } {
+    let errors: Vec<str> = []
+    let dir = ssn_common.file_dirname(rel)
+    let in_fence = false
+    for line in ssn_common.split_lines_lf(raw) {
+        let t = std.text.trim(line)
+        if t.starts_with("```") {
+            in_fence = !in_fence
+            continue
+        }
+        if in_fence { continue }
+        let from: u64 = 0
+        while from < line.len() {
+            let open = std.text.find_from(line, "](", from) catch { std.NotFound {} => break }
+            let close = std.text.find_from(line, ")", open + 2) catch { std.NotFound {} => break }
+            let target = std.text.trim(ssn_common.slice_str(line, open + 2, close))
+            from = close + 1
+            if target.len() == 0 || target.starts_with("http://") || target.starts_with("https://")
+                || target.starts_with("mailto:") || target.starts_with("#")
+            { continue }
+            let hash_i = std.text.find(target, "#") catch { std.NotFound {} => target.len() }
+            let path_part = std.text.trim(ssn_common.slice_str(target, 0, hash_i))
+            if path_part.len() == 0 || path_part.starts_with("file://") { continue }
+            let joined = if dir == "." || dir.len() == 0 {
+                path_part
+            } else {
+                ssn_common.join_path(dir, path_part)
+            }
+            let norm = normalize_rel(joined)
+            let full = ssn_common.join_path(root, norm)
+            let exists = std.sys.Fs.exists(full) catch { std.sys.IoError { .. } => false }
+            if !exists {
+                errors.push("${rel}: broken relative link '${target}'")
+            }
+        }
+    }
+    errors
+}
+
+priv fn normalize_rel(p: str) -> str {
+    let parts: Vec<str> = []
+    let pos = ssn_common.to_posix(p)
+    let start: u64 = 0
+    let i: u64 = 0
+    while i <= pos.len() {
+        if i == pos.len() || pos.byte(i) == 47u8 {
+            let seg = ssn_common.slice_str(pos, start, i)
+            if seg == ".." {
+                if !parts.is_empty() { let _ = try parts.pop() }
+            } else if seg.len() > 0 && seg != "." {
+                parts.push(seg)
+            }
+            start = i + 1
+        }
+        i = i + 1
+    }
+    let b = std.bytes.Bytes.new()
+    let k: u64 = 0
+    while k < parts.len() {
+        if k > 0 { b.push_byte(47u8) }
+        b.push_str(parts[k])
+        k = k + 1
+    }
+    b.into_str_lossy()
+}
+
+/// Validates `DESIGN.md` format marker and required section headings.
+pub fn check_design_md(raw: str) -> Vec<str> {
+    let errors: Vec<str> = []
+    if !raw.contains("Format: v2") {
+        errors.push("DESIGN.md missing 'Format: v2' declaration")
+    }
+    let req: Vec<str> = ["## 0.", "## 2.5.", "## 6.5.", "## 13.", "## 17."]
+    for h in req {
+        if !raw.contains(h) {
+            errors.push("DESIGN.md missing required section '${h}'")
+        }
+    }
+    errors
+}
+
+/// Validates hooks and MCP JSON config files for duplicate keys and forbidden mutable runners.
+pub fn check_json_configs(root: str) -> Vec<str> needs { std.sys.Fs } {
+    let files: Vec<str> = [
+        ".agents/hooks.json", ".mcp.json", ".vscode/mcp.json",
+        ".cursor/mcp.json", "opencode.json", "blood-lint.json"
+    ]
+    let bad_runners: Vec<str> = [
+        std.text.concat("\"np", "x\""),
+        std.text.concat("\"uv", "x\""),
+        std.text.concat("\"bun", "x\""),
+        "\"*\""
+    ]
+    let errors: Vec<str> = []
+    for rel in files {
+        match ssn_common.read_text_safe(ssn_common.join_path(root, rel)) {
+            .None => errors.push("missing or empty config: ${rel}"),
+            .Some(raw) => {
+                for e in ssn_common.validate_json_no_duplicates(raw) {
+                    errors.push("${rel}: ${e}")
+                }
+                if rel != "blood-lint.json" {
+                    for br in bad_runners {
+                        if raw.contains(br) {
+                            errors.push("${rel}: forbidden mutable runner or wildcard trust (${br})")
+                        }
+                    }
+                }
+            }
+        }
+    }
+    errors
+}
+
+/// Validates documentation contracts (`UX.md`, `DESIGN.md`, `AGENTS.md`, `.ai/*`, `assets/manifest.json`).
+pub fn check_docs_contracts(root: str) -> Vec<str> needs { std.sys.Fs } {
+    let errors: Vec<str> = []
+    if ssn_common.read_text_safe(ssn_common.join_path(root, "UX.md")) is .Some(raw) {
+        let rep = ssn_common.validate_ux_document(raw)
+        for e in rep.errors { errors.push("UX.md: ${e}") }
+    }
+    if ssn_common.read_text_safe(ssn_common.join_path(root, "DESIGN.md")) is .Some(raw) {
+        for e in check_design_md(raw) { errors.push(e.clone()) }
+    }
+    if ssn_common.read_text_safe(ssn_common.join_path(root, "assets/manifest.json")) is .Some(raw) {
+        if check_manifest_credits_parity(raw) is .Some(e) { errors.push(e) }
+    }
+    if ssn_common.read_text_safe(ssn_common.join_path(root, "AGENTS.md")) is .Some(raw) {
+        if raw.len() >= 10_000u64 {
+            errors.push("AGENTS.md is ${raw.len()} bytes (must be < 10000)")
+        }
+    }
+    let glossary = ".ai/06-domain-glossary.md"
+    if ssn_common.read_text_safe(ssn_common.join_path(root, glossary)) is .Some(raw) {
+        for e in ssn_common.validate_role_contract(glossary, raw) {
+            errors.push("${glossary}: ${e}")
+        }
+    }
+    let ai_dir = ssn_common.join_path(root, ".ai")
+    let ai_entries = std.sys.Fs.list(ai_dir) catch { std.sys.IoError { .. } => [] }
+    for entry in ai_entries {
+        if entry.name.ends_with(".md") {
+            let rel = ".ai/${entry.name}"
+            if ssn_common.read_text_safe(ssn_common.join_path(root, rel)) is .Some(raw) {
+                let lc = ssn_common.count_lines(raw)
+                if lc > 200u64 { errors.push("${rel}: ${lc} lines (must be <= 200)") }
+            }
+        }
+    }
+    errors
+}
+
+/// Scans repo files for line limits, CRLF policy, block comments, links, hygiene, and clean-room terms.
+pub fn scan_repo_files(root: str, files: Vec<str>) -> (Vec<str>, Vec<str>) needs { std.sys.Fs } {
+    let errors: Vec<str> = []
+    let warnings: Vec<str> = []
+    let blocked = cleanroom_blocklist()
+    for rel in files {
+        if !is_scannable_text(rel) || rel.starts_with("test-results/") { continue }
+        let full = ssn_common.join_path(root, rel)
+        let raw = match ssn_common.read_text_safe(full) {
+            .Some(t) => t,
+            .None => continue,
+        }
+        let base = ssn_common.file_basename(rel)
+        let is_blood = rel.ends_with(".blood")
+        let is_md = rel.ends_with(".md") || rel.ends_with(".mdc")
+        if ssn_common.has_crlf(raw) && !is_crlf_allowed(rel) {
+            errors.push("${rel}: CRLF line endings forbidden (use LF)")
+        }
+        if is_blood {
+            let lc = ssn_common.count_lines(raw)
+            if lc > 300u64 { errors.push("${rel}: ${lc} lines exceeds 300-line limit") }
+            if has_block_comment(raw) {
+                errors.push("${rel}: block comment '/*' forbidden in Blood files (use //)")
+            }
+        }
+        if base != "secrets.blood" && base != "hygiene.blood" && base != "ssn_common_tests.blood" {
+            let rep = ssn_common.scan_text_hygiene(raw, is_md, is_blood, 0u64)
+            for e in rep.errors { errors.push("${rel}: ${e}") }
+            for w in rep.warnings {
+                if is_crlf_allowed(rel) && w == "CRLF line endings detected" { continue }
+                warnings.push("${rel}: ${w}")
+            }
+        }
+        if base != "verify_docs.blood" {
+            for term in blocked {
+                if raw.contains(term) {
+                    errors.push("${rel}: forbidden external repository reference '${term}'")
+                }
+            }
+        }
+        if is_md && !rel.starts_with("memory/") {
+            for e in check_markdown_links(root, rel, raw) { errors.push(e.clone()) }
+        }
+    }
+    (errors, warnings)
+}

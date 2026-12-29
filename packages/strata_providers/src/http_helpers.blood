@@ -1,0 +1,98 @@
+/// Loopback-testable `http.Call` client helpers and HTTP status error mapping.
+namespace strata_providers
+
+/// Maps non-2xx HTTP status codes into typed `ProviderError` values.
+pub fn map_http_status(status: u16, url: str) -> ProviderError {
+    if status == 401u16 || status == 403u16 {
+        ProviderError.Unauthorized { detail: "HTTP ${status} for ${url}" }
+    } else if status == 404u16 {
+        ProviderError.NotFound { detail: "HTTP ${status} for ${url}" }
+    } else if status == 409u16 {
+        ProviderError.Conflict { detail: "HTTP ${status} for ${url}" }
+    } else if status == 429u16 {
+        ProviderError.RateLimited { detail: "HTTP ${status} for ${url}" }
+    } else {
+        ProviderError.Network { detail: "unexpected HTTP ${status} for ${url}" }
+    }
+}
+
+/// Attaches an optional Bearer authorization header to `req`.
+priv fn attach_bearer(
+    move req: http.ClientRequest,
+    bearer_token: str,
+) -> http.ClientRequest fails { ProviderError } {
+    if bearer_token.len == 0u64 {
+        return req
+    }
+    try {
+        req.with_bearer(bearer_token)?
+    } catch {
+        _ => fail ProviderError.InvalidState { detail: "invalid bearer token header" },
+    }
+}
+
+/// Executes an authenticated HTTP GET request via `http.Call` and returns UTF-8 response text.
+pub fn http_get_text(url: str, bearer_token: str) -> str needs { http.Call } fails { ProviderError } {
+    let req: http.ClientRequest = attach_bearer(move http.ClientRequest.get(url), bearer_token)?
+    let resp: http.ClientResponse = try {
+        http.Call.execute(req)?
+    } catch {
+        err => fail ProviderError.Network { detail: std.text.show(err) },
+    }
+    if !resp.is_ok() {
+        fail map_http_status(resp.status, url)
+    }
+    try {
+        resp.text()?
+    } catch {
+        _ => fail ProviderError.InvalidResponse { detail: "response body is not valid UTF-8" },
+    }
+}
+
+/// Executes an authenticated HTTP POST request with a JSON body via `http.Call`.
+pub fn http_post_json(
+    url: str,
+    bearer_token: str,
+    json_body: str,
+) -> str needs { http.Call } fails { ProviderError } {
+    let base: http.ClientRequest = http.ClientRequest.post(url).with_json_body(json_body)
+    let req: http.ClientRequest = attach_bearer(move base, bearer_token)?
+    let resp: http.ClientResponse = try {
+        http.Call.execute(req)?
+    } catch {
+        err => fail ProviderError.Network { detail: std.text.show(err) },
+    }
+    if !resp.is_ok() {
+        fail map_http_status(resp.status, url)
+    }
+    try {
+        resp.text()?
+    } catch {
+        _ => fail ProviderError.InvalidResponse { detail: "response body is not valid UTF-8" },
+    }
+}
+
+/// Executes an authenticated HTTP GET with a `Range` header via `http.Call`, returning raw bytes.
+pub fn http_get_range(
+    url: str,
+    bearer_token: str,
+    range: ByteRange,
+) -> Vec<u8> needs { http.Call } fails { ProviderError } {
+    let base: http.ClientRequest = try {
+        http.ClientRequest.get(url).with_header("Range", range.to_http_header())?
+    } catch {
+        _ => fail ProviderError.InvalidState { detail: "invalid Range header" },
+    }
+    let req: http.ClientRequest = attach_bearer(move base, bearer_token)?
+    let resp: http.ClientResponse = try {
+        http.Call.execute(req)?
+    } catch {
+        err => fail ProviderError.Network { detail: std.text.show(err) },
+    }
+    if !resp.is_ok() && resp.status != 206u16 {
+        fail map_http_status(resp.status, url)
+    }
+    let out: Vec<u8> = []
+    out.push_bytes(resp.bytes())
+    out
+}

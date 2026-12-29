@@ -1,0 +1,6 @@
+---
+description: "SolidStateNetwork core AI governance, blackbox boundaries, and post-task memory sync for Pure Blood v0.0.26."
+globs: ["**/*"]
+alwaysApply: true
+---
+Always read and strictly enforce `AGENTS.md`, `.agents/stacks/blood.md`, and `.ai/` (`01-architecture.md` through `06-domain-glossary.md`) before generating or modifying code. Never bypass documented module interfaces, leave unfinished production stubs, add foreign-language files, or expand `caps:` grants unnecessarily. Apply `.agents/skills/blood-lang/SKILL.md` for Blood `v0.0.26`, `.agents/skills/strata-blood-multi-os/SKILL.md` for Linux/Windows engine work, `.agents/skills/strata-vault-security/SKILL.md` and `.agents/skills/ssn-security/SKILL.md` for security-sensitive edits, `.agents/skills/ssn-dev/SKILL.md` for structured multi-file engineering, `.agents/skills/ssn-ship/SKILL.md` when explicitly asked to ship pull requests, `.agents/skills/ssn-design/SKILL.md` for `DESIGN.md`, `.agents/skills/ssn-ux/SKILL.md` for `UX.md`, and `.agents/skills/ssn-docs/SKILL.md` for documentation. Sync `memory/PROJECT_STATE.md`, `memory/MILESTONES.md`, and `memory/BLACKBOX.md` when behavior or architecture changes.

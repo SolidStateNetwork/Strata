@@ -1,0 +1,154 @@
+namespace strata_vault
+
+priv const KR_OK: i32 = 0
+priv const KR_NOT_FOUND: i32 = 1
+priv const KR_BUFFER_TOO_SMALL: i32 = 3
+priv const KR_INITIAL_CAP: u64 = 128
+
+/// Service interface for OS-backed or in-memory secret storage under `KEYRING_NAMESPACE`.
+pub service Keyring {
+    fn set_secret(key: str, value: [u8]) fails { VaultError }
+    fn get_secret(key: str) -> Vec<u8> fails { VaultError }
+    fn delete_secret(key: str) fails { VaultError }
+    fn is_available() -> bool
+}
+
+/// Foreign C ABI bridge to `c/keyring_linux.c` (libsecret dlopen) and `c/keyring_win.c` (Win32 DPAPI).
+pub extern service OsKeyringFfi {
+    fn probe() -> i32 = "strata_keyring_probe"
+    fn set(service: [u8], key: [u8], val: [u8]) -> i32 = "strata_keyring_set"
+    fn get(service: [u8], key: [u8], mut out: [u8], mut out_len: u64) -> i32 = "strata_keyring_get"
+    fn delete(service: [u8], key: [u8]) -> i32 = "strata_keyring_delete"
+}
+
+priv fn is_supported_os() -> bool {
+    match std.os.target() {
+        .Linux | .Windows => true,
+        _ => false,
+    }
+}
+
+priv fn map_kr_status(rc: i32) fails { VaultError } {
+    if rc == KR_OK {
+        return
+    }
+    if rc == KR_NOT_FOUND {
+        fail VaultError.NotFound
+    }
+    fail VaultError.KeyringUnavailable
+}
+
+/// Live OS keyring layer backed by `OsKeyringFfi` on Linux and Windows.
+pub layer Keyring.OsLive: Keyring needs { OsKeyringFfi } {
+    fn set_secret(key: str, value: [u8]) fails { VaultError } {
+        if !is_supported_os() {
+            fail VaultError.KeyringUnavailable
+        }
+        if key.len() == 0 {
+            fail VaultError.InvalidConfig
+        }
+        let rc = OsKeyringFfi.set(std.bytes.of_str(KEYRING_NAMESPACE), std.bytes.of_str(key), value)
+        map_kr_status(rc)?
+    }
+    fn get_secret(key: str) -> Vec<u8> fails { VaultError } {
+        if !is_supported_os() {
+            fail VaultError.KeyringUnavailable
+        }
+        if key.len() == 0 {
+            fail VaultError.InvalidConfig
+        }
+        let svc = std.bytes.of_str(KEYRING_NAMESPACE)
+        let kb = std.bytes.of_str(key)
+        let buf = Vec.zeroed_u8(KR_INITIAL_CAP)
+        let needed: u64 = 0
+        let rc = OsKeyringFfi.get(svc, kb, mut buf.slice_mut(0, KR_INITIAL_CAP), mut needed)
+        if rc == KR_OK {
+            buf.truncate_zeroize(needed)
+            return buf
+        }
+        buf.zeroize()
+        if rc == KR_BUFFER_TOO_SMALL && needed > 0 {
+            let big = Vec.zeroed_u8(needed)
+            let actual: u64 = 0
+            let rc2 = OsKeyringFfi.get(svc, kb, mut big.slice_mut(0, needed), mut actual)
+            if rc2 == KR_OK {
+                big.truncate_zeroize(actual)
+                return big
+            }
+            big.zeroize()
+            map_kr_status(rc2)?
+        }
+        map_kr_status(rc)?
+        Vec.new<u8>()
+    }
+    fn delete_secret(key: str) fails { VaultError } {
+        if !is_supported_os() {
+            fail VaultError.KeyringUnavailable
+        }
+        if key.len() == 0 {
+            fail VaultError.InvalidConfig
+        }
+        let rc = OsKeyringFfi.delete(std.bytes.of_str(KEYRING_NAMESPACE), std.bytes.of_str(key))
+        map_kr_status(rc)?
+    }
+    fn is_available() -> bool {
+        if !is_supported_os() {
+            return false
+        }
+        OsKeyringFfi.probe() == KR_OK
+    }
+}
+
+priv fn release_mem_store(move store: std.sync.Shared<std.sync.Mutex<Map<str, Vec<u8>>>>) {
+    std.sync.Shared.with_mutex(store) { mut m =>
+        let vals = m.values()
+        for v in mut vals {
+            v.zeroize()
+        }
+        m.clear()
+    }
+    std.sync.Shared.release_mutex(move store)
+}
+
+/// Deterministic in-memory `Keyring` layer for unit and integration tests.
+pub layer Keyring.Memory: Keyring {
+    let store: std.sync.Shared<std.sync.Mutex<Map<str, Vec<u8>>>> = std.sync.Shared.new_mutex(Map.new<str, Vec<u8>>())
+    defer release_mem_store(move store)
+    fn set_secret(key: str, value: [u8]) fails { VaultError } {
+        if key.len() == 0 {
+            fail VaultError.InvalidConfig
+        }
+        let copy = Vec.zeroed_u8(value.len())
+        copy.copy_from_slice(0, value, 0, value.len())
+        std.sync.Shared.with_mutex(store) { mut m =>
+            m.insert(key.clone(), move copy)
+        }
+    }
+    fn get_secret(key: str) -> Vec<u8> fails { VaultError } {
+        if key.len() == 0 {
+            fail VaultError.InvalidConfig
+        }
+        let found = std.sync.Shared.with_mutex(store) { mut m =>
+            m.get_cloned_str(key)
+        }
+        match found {
+            .Some(v) => v,
+            .None => fail VaultError.NotFound,
+        }
+    }
+    fn delete_secret(key: str) fails { VaultError } {
+        if key.len() == 0 {
+            fail VaultError.InvalidConfig
+        }
+        let removed = std.sync.Shared.with_mutex(store) { mut m =>
+            m.remove(key)
+        }
+        match removed {
+            .Some(v) => v.zeroize(),
+            .None => fail VaultError.NotFound,
+        }
+    }
+    fn is_available() -> bool {
+        true
+    }
+}

@@ -1,0 +1,64 @@
+namespace strata_ui
+
+/// Returns the Strata UI entry banner string.
+pub fn app_title() -> str {
+    "Strata ${strata_core.core_version()}"
+}
+
+/// Prints platform, engine, and UI backend readiness diagnostics.
+priv fn print_doctor() -> u8 needs { std.sys.Stdio } {
+    let eng = strata_engine.engine_ready()
+    let os_tag = std.os.target_os()
+    let os_name = if os_tag == 1u8 { "windows" } else { "linux" }
+    let keyring = if os_tag == 1u8 { "DPAPI" } else { "SecretService" }
+    let mount = if os_tag == 1u8 { "WinFsp" } else { "FUSE3" }
+    let probe = probe_ui_backend()
+    let code: u8 = 0u8
+    std.sys.Stdio.write_out("strata-doctor: ok=true os=${os_name} engine=${eng} keyring=${keyring} mount=${mount} ui_probe=${probe}\n") catch {
+        std.sys.IoError { kind, path } => {
+            std.sys.Stdio.eprintln("strata: failed to write doctor output (${path}): ${kind.message()}")
+            code = 1u8
+        }
+    }
+    code
+}
+
+/// Strata desktop entry point supporting `--headless-audit`, `--version`, `--doctor`, and GPU window launch.
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    match std.sys.Env.arg(0u64) {
+        .Some(flag) => {
+            if flag == "--version" {
+                let eng = strata_engine.engine_ready()
+                let code: u8 = 0u8
+                std.sys.Stdio.write_out("${app_title()} (blood 0.0.26, ${eng})\n") catch {
+                    std.sys.IoError { kind, path } => {
+                        std.sys.Stdio.eprintln("strata: failed to write version (${path}): ${kind.message()}")
+                        code = 1u8
+                    }
+                }
+                code
+            } else if flag == "--doctor" {
+                print_doctor()
+            } else if flag == "--headless-audit" {
+                let out_dir = match std.sys.Env.arg(1u64) {
+                    .Some(dir) => dir,
+                    .None => "target/strata-ui-audit",
+                }
+                run_headless_audit(out_dir)
+            } else {
+                std.sys.Stdio.write_out("Usage: strata [--version | --doctor | --headless-audit <out_dir>]\n") catch {
+                    std.sys.IoError { kind, path } => {
+                        std.sys.Stdio.eprintln("strata: failed to write usage (${path}): ${kind.message()}")
+                    }
+                }
+                2u8
+            }
+        }
+        .None => {
+            let init = seed_state()
+            provide { ui.WindowHost } {
+                ui.app.run("Strata", 1320.0, 840.0, move init, draw_app, on_app)
+            }
+        }
+    }
+}

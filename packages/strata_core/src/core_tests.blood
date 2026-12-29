@@ -1,0 +1,274 @@
+namespace strata_core
+
+priv fn meta_from_tag(tag: u8) -> Option<FileMeta> {
+    if tag == 0u8 { return Option.None }
+    let sha: str = match tag {
+        1u8 => "aaa111",
+        2u8 => "bbb222",
+        _ => "ccc333",
+    }
+    Option.Some(FileMeta {
+        path: "doc.txt",
+        size_bytes: tag.to_u64() * 100u64,
+        mtime_unix: 1000u64 + tag.to_u64(),
+        sha256_hex: sha,
+        is_dir: false,
+    })
+}
+
+priv fn flip_action(a: SyncAction) -> SyncAction {
+    match a {
+        SyncAction.NoOp => SyncAction.NoOp,
+        SyncAction.Upload => SyncAction.Download,
+        SyncAction.Download => SyncAction.Upload,
+        SyncAction.ArchiveAndDeleteRemote => SyncAction.ArchiveAndDeleteLocal,
+        SyncAction.ArchiveAndDeleteLocal => SyncAction.ArchiveAndDeleteRemote,
+        SyncAction.DeleteLocal => SyncAction.DeleteRemote,
+        SyncAction.DeleteRemote => SyncAction.DeleteLocal,
+        SyncAction.Conflict => SyncAction.Conflict,
+    }
+}
+
+@derive(Eq, Hash, Copy)
+priv struct ReconcileState {
+    priv mode_idx: u8,
+    priv soft_archive: bool,
+    priv base: u8,
+    priv local: u8,
+    priv remote: u8,
+}
+
+@derive(Eq, Hash, Copy)
+priv enum ReconcileAct { NextBase, NextLocal, NextRemote, ToggleArchive, NextMode }
+
+@derive(Copy)
+priv struct ReconcileModel {}
+
+priv fn mode_from_idx(idx: u8) -> MirrorDirection {
+    match idx {
+        0u8 => MirrorDirection.Bidirectional,
+        1u8 => MirrorDirection.BackupUpload,
+        _ => MirrorDirection.MirrorDownload,
+    }
+}
+
+impl verify.Named<ReconcileAct> for ReconcileModel {
+    fn action_name(_m: Self, a: ReconcileAct) -> str {
+        match a {
+            ReconcileAct.NextBase => "next_base",
+            ReconcileAct.NextLocal => "next_local",
+            ReconcileAct.NextRemote => "next_remote",
+            ReconcileAct.ToggleArchive => "toggle_archive",
+            ReconcileAct.NextMode => "next_mode",
+        }
+    }
+}
+
+impl verify.Model<ReconcileState, ReconcileAct> for ReconcileModel {
+    fn init(_m: Self, mut out: Vec<ReconcileState>) {
+        out.push(ReconcileState { mode_idx: 0u8, soft_archive: false, base: 0u8, local: 0u8, remote: 0u8 })
+    }
+
+    fn actions(_m: Self, _s: ReconcileState, mut out: Vec<ReconcileAct>) {
+        out.push(ReconcileAct.NextBase)
+        out.push(ReconcileAct.NextLocal)
+        out.push(ReconcileAct.NextRemote)
+        out.push(ReconcileAct.ToggleArchive)
+        out.push(ReconcileAct.NextMode)
+    }
+
+    fn step(_m: Self, s: ReconcileState, a: ReconcileAct) -> Option<ReconcileState> {
+        let next: ReconcileState = match a {
+            ReconcileAct.NextBase => ReconcileState { mode_idx: s.mode_idx, soft_archive: s.soft_archive, base: (s.base + 1u8) % 4u8, local: s.local, remote: s.remote },
+            ReconcileAct.NextLocal => ReconcileState { mode_idx: s.mode_idx, soft_archive: s.soft_archive, base: s.base, local: (s.local + 1u8) % 4u8, remote: s.remote },
+            ReconcileAct.NextRemote => ReconcileState { mode_idx: s.mode_idx, soft_archive: s.soft_archive, base: s.base, local: s.local, remote: (s.remote + 1u8) % 4u8 },
+            ReconcileAct.ToggleArchive => ReconcileState { mode_idx: s.mode_idx, soft_archive: !s.soft_archive, base: s.base, local: s.local, remote: s.remote },
+            ReconcileAct.NextMode => ReconcileState { mode_idx: (s.mode_idx + 1u8) % 3u8, soft_archive: s.soft_archive, base: s.base, local: s.local, remote: s.remote },
+        }
+        Option.Some(next)
+    }
+
+    fn check(_m: Self, s: ReconcileState, mut broken: Vec<verify.FailureId>) {
+        let mode: MirrorDirection = mode_from_idx(s.mode_idx)
+        let b: Option<FileMeta> = meta_from_tag(s.base)
+        let l: Option<FileMeta> = meta_from_tag(s.local)
+        let r: Option<FileMeta> = meta_from_tag(s.remote)
+        let act: SyncAction = plan_reconcile(mode, s.soft_archive, b, l, r)
+        if s.soft_archive {
+            match act {
+                SyncAction.DeleteLocal | SyncAction.DeleteRemote => {
+                    broken.push(verify.FailureId.invariant("soft_archive", .Custom("hard_delete")))
+                },
+                _ => {},
+            }
+        }
+        if s.local != 0u8 && s.remote != 0u8 && s.local != s.remote {
+            let both_diverged: bool = s.base == 0u8 || (s.local != s.base && s.remote != s.base)
+            if both_diverged && act != SyncAction.Conflict {
+                broken.push(verify.FailureId.invariant("no_data_loss", .Custom("missed_conflict")))
+            }
+        }
+        if mode == MirrorDirection.Bidirectional {
+            let swapped: SyncAction = plan_reconcile(mode, s.soft_archive, b, r, l)
+            if swapped != flip_action(act) {
+                broken.push(verify.FailureId.invariant("bidi_symmetry", .Custom("asymmetric")))
+            }
+            if s.base != 0u8 && ((s.local == 0u8 && s.remote != 0u8 && s.remote != s.base)
+                || (s.remote == 0u8 && s.local != 0u8 && s.local != s.base))
+            {
+                if act != SyncAction.Conflict {
+                    broken.push(verify.FailureId.invariant("edit_vs_delete", .Custom("missed_conflict")))
+                }
+            }
+        }
+        if mode == MirrorDirection.BackupUpload {
+            let dual: SyncAction = plan_reconcile(MirrorDirection.MirrorDownload, s.soft_archive, b, r, l)
+            if dual != flip_action(act) {
+                broken.push(verify.FailureId.invariant("mode_duality", .Custom("not_dual")))
+            }
+        }
+    }
+}
+
+test "formatters and labels" {
+    assert format_bytes(.None) == "-"
+    assert format_bytes(.Some(0u64)) == "0 B"
+    assert format_bytes(.Some(1023u64)) == "1023 B"
+    assert format_bytes(.Some(1024u64)) == "1.0 KiB"
+    assert format_bytes(.Some(1536u64)) == "1.5 KiB"
+    assert format_bytes(.Some(1048576u64)) == "1.0 MiB"
+    assert format_bytes(.Some(1073741824u64)) == "1.0 GiB"
+    assert format_bytes(.Some(1099511627776u64)) == "1.0 TiB"
+    assert format_eta(.None) == "-"
+    assert format_eta(.Some(0u64)) == "00:00"
+    assert format_eta(.Some(65u64)) == "01:05"
+    assert format_eta(.Some(612u64)) == "10:12"
+    assert provider_label(ProviderKind.S3) == "S3 Compatible"
+    assert provider_label(ProviderKind.GoogleDrive) == "Google Drive"
+    assert storage_mode_label(StorageMode.Stream) == "Stream"
+    assert storage_mode_label(StorageMode.Hybrid) == "Hybrid"
+    assert storage_mode_label(StorageMode.Mirror) == "Mirror"
+}
+
+test "redaction and StrataError" {
+    let sample: str = "token=ghp_abc123 Bearer eyJ.foo.bar https://alice:s3cr3t@example.com/a"
+    let scrubbed: str = redact_secrets(sample)
+    assert !std.text.contains(scrubbed, "ghp_abc123")
+    assert !std.text.contains(scrubbed, "eyJ.foo.bar")
+    assert !std.text.contains(scrubbed, "s3cr3t")
+    assert std.text.contains(scrubbed, "https://<REDACTED>@example.com/a")
+    assert redact_secrets("https://u:a@:a@h.io") == "https://<REDACTED>@h.io"
+    assert redact_secrets("Bearer \"abc\" password=\"xyz\"") == "Bearer \"<REDACTED>\" password=\"<REDACTED>\""
+    assert redact_secrets(scrubbed) == scrubbed
+
+    let json_like: str = "{\"access_token\":\"AIzaSy123\",\"password\":\"pw\",\"secret\":\"sk-xyz\"}"
+    let jscrub: str = redact_secrets(json_like)
+    assert !std.text.contains(jscrub, "AIzaSy123")
+    assert !std.text.contains(jscrub, "\"pw\"")
+    assert !std.text.contains(jscrub, "sk-xyz")
+    assert redact_secrets(jscrub) == jscrub
+
+    let err: StrataError = StrataError.new(
+        StrataErrorCode.AuthRequired,
+        "auth failed with gho_secret99 and --passphrase hunter",
+        "clear cookie=sess42 and refresh_token=rt99",
+        true,
+    )
+    assert !std.text.contains(err.message, "gho_secret99")
+    assert !std.text.contains(err.message, "hunter")
+    assert !std.text.contains(err.remediation, "sess42")
+    assert !std.text.contains(err.remediation, "rt99")
+    assert err.recoverable
+    assert err.code.label() == "auth_required"
+}
+
+test "ignore rules and path validation" {
+    let pats: Vec<str> = default_ignore_patterns()
+    assert is_ignored("draft.tmp", pats)
+    assert is_ignored("nested/.DS_Store", pats)
+    assert is_ignored("img/Thumbs.db", pats)
+    assert is_ignored("~$$report.docx", pats)
+    assert is_ignored("app/node_modules/pkg/index.js", pats)
+    assert is_ignored(".git/HEAD", pats)
+    assert !is_ignored("docs/report.pdf", pats)
+    assert !is_ignored("notes/tmp.md", pats)
+
+    assert validate_relative_path("docs/report.pdf")
+    assert validate_relative_path("a/b/c.txt")
+    assert !validate_relative_path("")
+    assert !validate_relative_path("/etc/passwd")
+    assert !validate_relative_path("\\windows\\system32")
+    assert !validate_relative_path("C:\\Users\\demo")
+    assert !validate_relative_path("c:foo")
+    assert !validate_relative_path("../secret")
+    assert !validate_relative_path("a/../b")
+    assert !validate_relative_path("a\\..\\b")
+    assert !validate_relative_path("a\0b")
+}
+
+test "conflict filename formatting" {
+    assert conflict_filename("docs/report.pdf", "linux", 1700u64) == "docs/report.conflict-linux-1700.pdf"
+    assert conflict_filename("README", "win", 42u64) == "README.conflict-win-42"
+    assert conflict_filename(".env", "linux", 9u64) == ".env.conflict-linux-9"
+    assert conflict_filename("dir.v1/file", "mac", 10u64) == "dir.v1/file.conflict-mac-10"
+}
+
+test "WCAG 2.1 AA palette contrast" {
+    let dark: Palette = Palette.dark()
+    assert meets_aa_text(dark.text_primary.rgb(), dark.canvas.rgb())
+    assert meets_aa_text(dark.text_primary.rgb(), dark.surface.rgb())
+    assert meets_aa_text(dark.text_primary.rgb(), dark.elevated.rgb())
+    assert meets_aa_text(dark.text_muted.rgb(), dark.surface.rgb())
+    assert meets_aa_text(dark.accent_fg.rgb(), dark.accent.rgb())
+    assert meets_aa_text(dark.success.rgb(), dark.surface.rgb())
+    assert meets_aa_text(dark.danger.rgb(), dark.surface.rgb())
+    assert meets_aa_ui(dark.accent.rgb(), dark.surface.rgb())
+    assert relative_luminance(dark.canvas.rgb()) < relative_luminance(dark.surface.rgb())
+
+    let light: Palette = Palette.light()
+    assert meets_aa_text(light.text_primary.rgb(), light.canvas.rgb())
+    assert meets_aa_text(light.text_primary.rgb(), light.surface.rgb())
+    assert meets_aa_text(light.text_primary.rgb(), light.elevated.rgb())
+    assert meets_aa_text(light.text_muted.rgb(), light.surface.rgb())
+    assert meets_aa_text(light.accent_fg.rgb(), light.accent.rgb())
+    assert meets_aa_text(light.success.rgb(), light.surface.rgb())
+    assert meets_aa_text(light.danger.rgb(), light.surface.rgb())
+    assert meets_aa_ui(light.indicator.rgb(), light.surface.rgb())
+    assert relative_luminance(light.canvas.rgb()) < relative_luminance(light.surface.rgb())
+    assert Palette.for_polarity(ThemePolarity.System, true) == dark
+    assert Palette.for_polarity(ThemePolarity.System, false) == light
+}
+
+test "property: redaction idempotence and formatters" {
+    verify.property(.{ name: "redact_idempotent", trials: 256u64 }) { mut t: std.Tape =>
+        let raw: str = t.ascii(48u64)
+        let injected: str = "Bearer ${raw} password=${raw} ghp_${raw} https://u:${raw}@h.io"
+        let once: str = redact_secrets(injected)
+        once == redact_secrets(once) && redact_secrets(redact_secrets(raw)) == redact_secrets(raw)
+    }
+    verify.property(.{ name: "format_bytes_iec", trials: 64u64 }) { mut t: std.Tape =>
+        let out: str = format_bytes(.Some(t.pick_any()))
+        std.text.ends_with(out, " B")
+            || std.text.ends_with(out, " KiB")
+            || std.text.ends_with(out, " MiB")
+            || std.text.ends_with(out, " GiB")
+            || std.text.ends_with(out, " TiB")
+    }
+    verify.property(.{ name: "path_containment", trials: 64u64 }) { mut t: std.Tape =>
+        let raw: str = t.ascii(24u64)
+        !validate_relative_path("/${raw}") && !validate_relative_path("\\${raw}")
+            && !validate_relative_path("C:${raw}") && !validate_relative_path("../${raw}")
+            && !validate_relative_path("${raw}/../x")
+    }
+    verify.property(.{ name: "ignore_rules", trials: 64u64 }) { mut t: std.Tape =>
+        let name: str = t.ascii(16u64)
+        let pats: Vec<str> = default_ignore_patterns()
+        is_ignored("${name}.tmp", pats) && is_ignored("~$$${name}", pats) && is_ignored("${name}/.git/config", pats)
+    }
+}
+
+test "verify: bisync planner finite model check" {
+    let sp = verify.spec<ReconcileModel, ReconcileState, ReconcileAct>(ReconcileModel {})
+    let space = sp.explore(.{ name: "bisync_reconcile", max_states: .Some(1024u64) })
+    assert space.states_len() == 384u64
+}

@@ -1,0 +1,121 @@
+namespace ssn_blueprint
+
+priv fn collect_args() -> Vec<str> needs { std.sys.Env } {
+    let out: Vec<str> = []
+    let i: u64 = 0
+    while std.sys.Env.arg(i) is .Some(a) {
+        out.push(a)
+        i = i + 1
+    }
+    out
+}
+
+priv fn has_flag(args: Vec<str>, flag: str) -> bool {
+    for a in args {
+        if a == flag { return true }
+    }
+    false
+}
+
+priv fn write_out(s: str) needs { std.sys.Stdio } {
+    let _ = try std.sys.Stdio.write_out(s)
+}
+
+priv fn emit_report(cmd: str, r: CheckReport, as_json: bool) -> u8 needs { std.sys.Stdio } {
+    if as_json {
+        write_out(format_check_json(cmd, r))
+    } else if r.ok {
+        write_out("ok: ${cmd} (0 errors, ${r.warnings.len()} warnings)\n")
+        for w in r.warnings { write_out("  warn: ${w}\n") }
+    } else {
+        for e in r.errors { std.sys.Stdio.eprintln("${cmd} error: ${e}") }
+        for w in r.warnings { std.sys.Stdio.eprintln("${cmd} warn: ${w}") }
+    }
+    if r.ok { 0u8 } else { 1u8 }
+}
+
+priv fn emit_routing(r: RoutingReport, as_json: bool) -> u8 needs { std.sys.Stdio } {
+    let ok = r.top1 >= 0.85 && r.wrong_loads == 0u64
+    if as_json {
+        let ok_s = if ok { "true" } else { "false" }
+        let b = std.bytes.Bytes.new()
+        b.push_str("{\"cmd\":\"eval-routing\",\"ok\":${ok_s},\"total\":${r.total},\"correct\":${r.correct},\"wrongLoads\":${r.wrong_loads},\"top1\":${r.top1},\"errors\":[")
+        let i: u64 = 0
+        while i < r.errors.len() {
+            if i > 0 { b.push_byte(44u8) }
+            b.push_str("\"${json_esc(r.errors[i])}\"")
+            i = i + 1
+        }
+        b.push_str("]}\n")
+        write_out(b.into_str_lossy())
+    } else if ok {
+        write_out("ok: eval-routing (${r.correct}/${r.total}, top1=${r.top1}, wrongLoads=${r.wrong_loads})\n")
+    } else {
+        std.sys.Stdio.eprintln("eval-routing FAIL (${r.correct}/${r.total}, top1=${r.top1}, wrongLoads=${r.wrong_loads})")
+        for e in r.errors { std.sys.Stdio.eprintln("  ${e}") }
+    }
+    if ok { 0u8 } else { 1u8 }
+}
+
+pub fn main() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process } {
+    let args = collect_args()
+    if args.is_empty() {
+        write_out("ssn-blueprint ${ssn_common.ssn_version()}\n")
+        return 0u8
+    }
+    let cmd = args[0]
+    let as_json = has_flag(args, "--json")
+    let strict = has_flag(args, "--strict")
+    let root = "."
+
+    if cmd == "--help" || cmd == "-h" || cmd == "help" {
+        write_out("usage: ssn-blueprint <verify|seam-audit|eval-routing|audit-deps-ci|init|doctor|clean|manager> [--strict] [--verify] [--json]\n")
+        return 0u8
+    }
+    if cmd == "verify" {
+        return emit_report("verify", run_verify(root), as_json)
+    }
+    if cmd == "seam-audit" {
+        return emit_report("seam-audit", run_seam_audit(root, strict), as_json)
+    }
+    if cmd == "eval-routing" {
+        return emit_routing(run_eval_routing(root), as_json)
+    }
+    if cmd == "audit-deps-ci" {
+        return emit_report("audit-deps-ci", run_audit_deps_ci(root, strict), as_json)
+    }
+    if cmd == "init" {
+        let rep = run_init(root)
+        if !as_json && rep.ok {
+            write_out("Strata Pure-Blood Readiness Briefing:\n")
+            write_out("  - Git hooks configured at .githooks\n")
+            write_out("  - 11 subagents & stack rule projected with SHA-256 receipts (.agents/install-state.json)\n")
+            write_out("  - Skills mirrored to .claude/skills/\n")
+        }
+        return emit_report("init", rep, as_json)
+    }
+    if cmd == "doctor" {
+        return emit_report("doctor", run_doctor(root), as_json)
+    }
+    if cmd == "clean" {
+        return emit_report("clean", run_clean(root), as_json)
+    }
+    if cmd == "manager" {
+        let do_verify = has_flag(args, "--verify")
+        let mr = run_manager(root, do_verify)
+        if as_json {
+            write_out(format_manager_json(mr))
+        } else {
+            write_out("Strata DevOps Manager Audit (read-only)\n")
+            write_out("  Phase: ${mr.phase_line}\n")
+            write_out("  Credits spent: ${mr.credits_spent}\n")
+            write_out("  Latest Blackbox: ${mr.latest_blackbox}\n")
+            write_out("  Git status:\n${mr.git_status}\n")
+            write_out("  Recent commits:\n${mr.git_log}\n")
+            for e in mr.verify_errors { std.sys.Stdio.eprintln("  verify error: ${e}") }
+        }
+        return if mr.ok { 0u8 } else { 1u8 }
+    }
+    std.sys.Stdio.eprintln("ssn-blueprint: unknown command '${cmd}'")
+    1u8
+}

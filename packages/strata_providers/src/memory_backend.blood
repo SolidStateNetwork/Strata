@@ -1,0 +1,278 @@
+/// Deterministic in-memory `CloudBackend` implementation for offline testing and simulations.
+namespace strata_providers
+
+/// One stored file or directory entry inside `MemCloudStore`.
+priv struct MemEntry {
+    path: str,
+    data: Vec<u8>,
+    etag: str,
+    mtime_unix: i64,
+    is_dir: bool,
+}
+
+/// Mutable state backing `MemCloudStore`.
+priv struct MemCloudState {
+    entries: Vec<MemEntry>,
+    total_bytes: u64,
+    next_etag: u64,
+    clock_unix: i64,
+}
+
+/// Shareable handle to deterministic in-memory cloud storage state.
+pub struct MemCloudStore {
+    priv inner: std.sync.Shared<std.sync.Mutex<MemCloudState>>,
+}
+
+/// Creates a new in-memory cloud store with the given quota limit in bytes.
+pub fn MemCloudStore.new(total_bytes: u64) -> MemCloudStore {
+    let state: MemCloudState = MemCloudState {
+        entries: [],
+        total_bytes,
+        next_etag: 1u64,
+        clock_unix: 1_700_000_000i64,
+    }
+    MemCloudStore { inner: std.sync.Shared.new_mutex<MemCloudState>(move state) }
+}
+
+/// Creates a new in-memory cloud store with a 1 GiB quota limit.
+pub fn MemCloudStore.new_default() -> MemCloudStore {
+    MemCloudStore.new(1_073_741_824u64)
+}
+
+/// Releases the underlying shared mutex handle.
+pub fn MemCloudStore.close(move s: MemCloudStore) {
+    std.sync.Shared.release_mutex<MemCloudState>(move s.inner)
+}
+
+/// Advances the deterministic store clock by `delta_secs`.
+pub fn MemCloudStore.advance_clock(s: MemCloudStore, delta_secs: i64) {
+    std.sync.Shared.with_mutex<MemCloudState, ()>(s.inner, |mut st: MemCloudState| {
+        st.clock_unix += delta_secs
+    })
+}
+
+/// Returns the total number of stored entries (files and directories).
+pub fn MemCloudStore.entry_count(s: MemCloudStore) -> u64 {
+    std.sync.Shared.with_mutex<MemCloudState, u64>(s.inner, |mut st: MemCloudState| -> u64 {
+        st.entries.len()
+    })
+}
+
+/// Seeds a directory entry into the store.
+pub fn MemCloudStore.seed_dir(s: MemCloudStore, raw_path: str) {
+    let norm: str = normalize_remote_path(raw_path)
+    if norm.len == 0u64 { return }
+    std.sync.Shared.with_mutex<MemCloudState, ()>(s.inner, |mut st: MemCloudState| {
+        if find_entry_index(st, norm) is .None {
+            let etag: str = "etag-${st.next_etag}"
+            st.next_etag += 1u64
+            st.entries.push(MemEntry { path: norm, data: [], etag, mtime_unix: st.clock_unix, is_dir: true })
+        }
+    })
+}
+
+/// Seeds a file entry with raw bytes into the store without quota checks.
+pub fn MemCloudStore.seed_file(s: MemCloudStore, raw_path: str, data: [u8]) {
+    let norm: str = normalize_remote_path(raw_path)
+    if norm.len == 0u64 { return }
+    std.sync.Shared.with_mutex<MemCloudState, ()>(s.inner, |mut st: MemCloudState| {
+        let copy: Vec<u8> = []
+        copy.push_bytes(data)
+        let etag: str = "etag-${st.next_etag}"
+        st.next_etag += 1u64
+        let existing: Option<u64> = find_entry_index(st, norm)
+        let entry: MemEntry = MemEntry { path: norm, data: move copy, etag, mtime_unix: st.clock_unix, is_dir: false }
+        match existing {
+            .Some(i) => st.entries[i] = move entry,
+            .None => st.entries.push(move entry),
+        }
+    })
+}
+
+/// Finds the vector index for normalized `path`, if present.
+priv fn find_entry_index(st: MemCloudState, path: str) -> Option<u64> {
+    let i: u64 = 0u64
+    while i < st.entries.len() {
+        if st.entries[i].path == path { return .Some(i) }
+        i += 1u64
+    }
+    .None
+}
+
+/// Computes total stored file bytes across all entries.
+priv fn sum_used_bytes(st: MemCloudState) -> u64 {
+    let total: u64 = 0u64
+    let i: u64 = 0u64
+    while i < st.entries.len() {
+        if !st.entries[i].is_dir { total += st.entries[i].data.len() }
+        i += 1u64
+    }
+    total
+}
+
+/// Projects an internal `MemEntry` into a public `RemoteObject`.
+priv fn to_remote_object(e: MemEntry) -> RemoteObject {
+    RemoteObject {
+        path: e.path.clone(),
+        size_bytes: if e.is_dir { 0u64 } else { e.data.len() },
+        etag: e.etag.clone(),
+        mtime_unix: e.mtime_unix,
+        is_dir: e.is_dir,
+    }
+}
+
+/// Deterministic in-memory `CloudBackend` layer backed by `store`.
+pub layer MemoryBackend(store: MemCloudStore): CloudBackend {
+    fn list_objects(prefix: str) -> Vec<RemoteObject> fails { ProviderError } {
+        let norm_prefix: str = normalize_remote_path(prefix)
+        let results: Vec<RemoteObject> = std.sync.Shared.with_mutex<MemCloudState, Vec<RemoteObject>>(
+            store.inner,
+            |mut st: MemCloudState| -> Vec<RemoteObject> {
+                let out: Vec<RemoteObject> = []
+                let i: u64 = 0u64
+                while i < st.entries.len() {
+                    let e: MemEntry = st.entries[i]
+                    if norm_prefix.len == 0u64 || std.text.starts_with(e.path, norm_prefix) {
+                        out.push(to_remote_object(e))
+                    }
+                    i += 1u64
+                }
+                out
+            },
+        )
+        results.sort_by_key(|obj| obj.path.clone())
+        results
+    }
+
+    fn stat_object(path: str) -> RemoteObject fails { ProviderError } {
+        let norm: str = normalize_remote_path(path)
+        let found: Option<RemoteObject> = std.sync.Shared.with_mutex<MemCloudState, Option<RemoteObject>>(
+            store.inner,
+            |mut st: MemCloudState| -> Option<RemoteObject> {
+                match find_entry_index(st, norm) {
+                    .Some(i) => .Some(to_remote_object(st.entries[i])),
+                    .None => .None,
+                }
+            },
+        )
+        match found {
+            .Some(obj) => obj,
+            .None => fail ProviderError.NotFound { detail: "object not found: ${norm}" },
+        }
+    }
+
+    fn read_range(path: str, range: ByteRange) -> Vec<u8> fails { ProviderError } {
+        let norm: str = normalize_remote_path(path)
+        if range.start > range.end_inclusive {
+            fail ProviderError.InvalidState { detail: "invalid byte range: start exceeds end_inclusive" }
+        }
+        let outcome: Result<Vec<u8>, ProviderError> = std.sync.Shared.with_mutex<MemCloudState, Result<Vec<u8>, ProviderError>>(
+            store.inner,
+            |mut st: MemCloudState| -> Result<Vec<u8>, ProviderError> {
+                match find_entry_index(st, norm) {
+                    .None => .Err(ProviderError.NotFound { detail: "object not found: ${norm}" }),
+                    .Some(i) => {
+                        let e: MemEntry = st.entries[i]
+                        if e.is_dir {
+                            return .Err(ProviderError.InvalidState { detail: "cannot read range from directory: ${norm}" })
+                        }
+                        let total: u64 = e.data.len()
+                        if range.start >= total {
+                            return .Err(ProviderError.InvalidState { detail: "range start past EOF for ${norm}" })
+                        }
+                        let end_excl: u64 = if range.end_inclusive >= total { total } else { range.end_inclusive + 1u64 }
+                        let slice: Vec<u8> = []
+                        let raw: [u8] = e.data.view_of()
+                        slice.push_bytes(raw[range.start..end_excl])
+                        .Ok(move slice)
+                    },
+                }
+            },
+        )
+        match outcome { .Ok(bytes) => bytes, .Err(err) => fail err }
+    }
+
+    fn write_object(path: str, data: [u8]) -> RemoteObject fails { ProviderError } {
+        let norm: str = normalize_remote_path(path)
+        if norm.len == 0u64 {
+            fail ProviderError.InvalidState { detail: "object path must not be empty" }
+        }
+        let outcome: Result<RemoteObject, ProviderError> = std.sync.Shared.with_mutex<MemCloudState, Result<RemoteObject, ProviderError>>(
+            store.inner,
+            |mut st: MemCloudState| -> Result<RemoteObject, ProviderError> {
+                let current_used: u64 = sum_used_bytes(st)
+                let existing_idx: Option<u64> = find_entry_index(st, norm)
+                let existing_size: u64 = match existing_idx {
+                    .Some(i) => if st.entries[i].is_dir { 0u64 } else { st.entries[i].data.len() },
+                    .None => 0u64,
+                }
+                if (current_used - existing_size) + data.len > st.total_bytes {
+                    return .Err(ProviderError.Conflict { detail: "quota exceeded for ${norm}" })
+                }
+                let copy: Vec<u8> = []
+                copy.push_bytes(data)
+                let etag: str = "etag-${st.next_etag}"
+                st.next_etag += 1u64
+                let entry: MemEntry = MemEntry { path: norm, data: move copy, etag, mtime_unix: st.clock_unix, is_dir: false }
+                let meta: RemoteObject = to_remote_object(entry)
+                match existing_idx {
+                    .Some(i) => st.entries[i] = move entry,
+                    .None => st.entries.push(move entry),
+                }
+                .Ok(meta)
+            },
+        )
+        match outcome { .Ok(meta) => meta, .Err(err) => fail err }
+    }
+
+    fn move_object(src: str, dst: str) -> RemoteObject fails { ProviderError } {
+        let norm_src: str = normalize_remote_path(src)
+        let norm_dst: str = normalize_remote_path(dst)
+        if norm_src.len == 0u64 || norm_dst.len == 0u64 {
+            fail ProviderError.InvalidState { detail: "move source and destination must not be empty" }
+        }
+        let outcome: Result<RemoteObject, ProviderError> = std.sync.Shared.with_mutex<MemCloudState, Result<RemoteObject, ProviderError>>(
+            store.inner,
+            |mut st: MemCloudState| -> Result<RemoteObject, ProviderError> {
+                if find_entry_index(st, norm_dst) is .Some(_) {
+                    return .Err(ProviderError.Conflict { detail: "destination already exists: ${norm_dst}" })
+                }
+                match find_entry_index(st, norm_src) {
+                    .None => .Err(ProviderError.NotFound { detail: "source not found: ${norm_src}" }),
+                    .Some(i) => {
+                        let etag: str = "etag-${st.next_etag}"
+                        st.next_etag += 1u64
+                        st.entries[i].path = norm_dst
+                        st.entries[i].etag = etag
+                        st.entries[i].mtime_unix = st.clock_unix
+                        .Ok(to_remote_object(st.entries[i]))
+                    },
+                }
+            },
+        )
+        match outcome { .Ok(meta) => meta, .Err(err) => fail err }
+    }
+
+    fn delete_object(path: str) fails { ProviderError } {
+        let norm: str = normalize_remote_path(path)
+        let deleted: bool = std.sync.Shared.with_mutex<MemCloudState, bool>(
+            store.inner,
+            |mut st: MemCloudState| -> bool {
+                match find_entry_index(st, norm) {
+                    .Some(i) => try { let _ = st.entries.remove(i)?; true } catch { std.NotFound { .. } => false },
+                    .None => false,
+                }
+            },
+        )
+        if !deleted { fail ProviderError.NotFound { detail: "object not found: ${norm}" } }
+    }
+
+    fn fetch_quota() -> QuotaInfo fails { ProviderError } {
+        std.sync.Shared.with_mutex<MemCloudState, QuotaInfo>(
+            store.inner,
+            |mut st: MemCloudState| -> QuotaInfo {
+                QuotaInfo { used_bytes: sum_used_bytes(st), total_bytes: st.total_bytes }
+            },
+        )
+    }
+}

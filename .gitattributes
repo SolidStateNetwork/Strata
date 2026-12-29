@@ -1,0 +1,29 @@
+# Enforce deterministic line endings across Linux and Windows workstations
+* text=auto eol=lf
+*.blood text eol=lf
+*.c text eol=lf
+*.h text eol=lf
+*.json text eol=lf
+*.md text eol=lf
+*.yml text eol=lf
+*.yaml text eol=lf
+*.sh text eol=lf
+ssn text eol=lf
+.blood-version text eol=lf
+.githooks/* text eol=lf
+
+# Windows-native installer and script formats
+*.ps1 text eol=crlf
+*.bat text eol=crlf
+*.cmd text eol=crlf
+*.wxs text eol=crlf
+
+# Binary assets
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.webp binary
+*.avif binary
+*.ico binary
+*.icns binary
+*.woff2 binary

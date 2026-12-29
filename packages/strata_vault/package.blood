@@ -1,0 +1,26 @@
+Package {
+    name: "strata_vault"
+    version: "0.1.0"
+    src: "src"
+    caps: [.Fs, .Env]
+    test_caps: [.Fs, .Env, .Random]
+    deps: [
+        Dep { name: "strata_core", caps: [] }
+    ]
+    ffi: .Some { value: Ffi {
+        symbols: ["strata_keyring_probe", "strata_keyring_set", "strata_keyring_get", "strata_keyring_delete"]
+        common: Link { include_dirs: ["c"] }
+        linux: Link {
+            c_sources: ["c/keyring_linux.c"]
+            include_dirs: ["c"]
+            c_flags: ["-std=c23", "-Wall", "-Wextra", "-Werror"]
+            libs: ["optional=dl"]
+        }
+        windows: Link {
+            c_sources: ["c/keyring_win.c"]
+            include_dirs: ["c"]
+            c_flags: ["-std=c23", "-DWIN32_LEAN_AND_MEAN", "-DNOMINMAX", "-DUNICODE", "-D_UNICODE"]
+            libs: ["advapi32", "crypt32"]
+        }
+    } }
+}

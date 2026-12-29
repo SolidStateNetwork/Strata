@@ -1,0 +1,88 @@
+namespace strata_engine
+
+/// Default quiet window for filesystem event coalescing (1500 ms).
+pub const COALESCE_QUIET_MS: u64 = 1500u64
+
+/// Hidden directory name used for soft-delete archiving.
+pub const ARCHIVE_DIR_NAME: str = ".strata-archive"
+
+/// Kind of filesystem change observed by the watcher or test harness.
+@derive(std.Eq, std.Show, Copy)
+pub enum FsEventKind {
+    Create,
+    Modify,
+    Delete,
+}
+
+/// Raw uncoalesced filesystem event.
+@derive(std.Eq, std.Show)
+pub struct RawFsEvent {
+    pub rel_path: str,
+    pub kind: FsEventKind,
+    pub ts_ms: u64,
+}
+
+/// Coalesced filesystem event emitted once its quiet window expires.
+@derive(std.Eq, std.Show)
+pub struct CoalescedEvent {
+    pub rel_path: str,
+    pub kind: FsEventKind,
+    pub last_ts_ms: u64,
+}
+
+priv fn merge_kind(prev: FsEventKind, next: FsEventKind) -> Option<FsEventKind> {
+    match (prev, next) {
+        (.Create, .Modify) => .Some(.Create),
+        (.Create, .Delete) => .None,
+        (.Delete, .Create) => .Some(.Modify),
+        (_, k) => .Some(k),
+    }
+}
+
+/// Coalesces raw events per relative path, emitting only entries quiet for `quiet_ms` as of `now_ms`.
+pub fn coalesce_events(events: [RawFsEvent], quiet_ms: u64, now_ms: u64) -> Vec<CoalescedEvent> {
+    let pending: Vec<CoalescedEvent> = []
+    let i: u64 = 0u64
+    while i < events.len {
+        let ev: RawFsEvent = events[i]
+        let found: Option<u64> = .None
+        let j: u64 = 0u64
+        while j < pending.len() {
+            if pending[j].rel_path == ev.rel_path {
+                found = .Some(j)
+                break
+            }
+            j += 1u64
+        }
+        match found {
+            .None => pending.push(CoalescedEvent { rel_path: ev.rel_path.clone(), kind: ev.kind, last_ts_ms: ev.ts_ms }),
+            .Some(idx) => {
+                let prev: CoalescedEvent = pending[idx].clone()
+                let ts: u64 = if ev.ts_ms >= prev.last_ts_ms { ev.ts_ms } else { prev.last_ts_ms }
+                match merge_kind(prev.kind, ev.kind) {
+                    .Some(merged) => pending[idx] = CoalescedEvent { rel_path: ev.rel_path.clone(), kind: merged, last_ts_ms: ts },
+                    .None => {
+                        let kept: Vec<CoalescedEvent> = []
+                        let k: u64 = 0u64
+                        while k < pending.len() {
+                            if k != idx { kept.push(pending[k].clone()) }
+                            k += 1u64
+                        }
+                        pending = move kept
+                    }
+                }
+            }
+        }
+        i += 1u64
+    }
+    let ready: Vec<CoalescedEvent> = []
+    let r: u64 = 0u64
+    while r < pending.len() {
+        let item: CoalescedEvent = pending[r].clone()
+        if now_ms >= item.last_ts_ms.saturating_add(quiet_ms) {
+            ready.push(item)
+        }
+        r += 1u64
+    }
+    ready
+}

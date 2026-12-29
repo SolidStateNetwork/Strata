@@ -1,0 +1,253 @@
+/// Pure-Blood AWS Signature Version 4 signer, S3 URL helpers, presets, and ListObjectsV2 XML parser.
+namespace strata_providers
+
+/// S3 addressing style for object URLs.
+@derive(std.Eq, std.Show, Copy)
+pub enum S3Style { PathStyle, VirtualHost }
+
+/// Supported S3-compatible object storage providers.
+@derive(std.Eq, std.Show, Copy)
+pub enum S3ProviderPreset { AwsS3, CloudflareR2, BackblazeB2, Minio, Wasabi, Hetzner }
+
+/// Target endpoint configuration for an S3-compatible bucket.
+@derive(std.Eq, std.Show)
+pub struct S3Endpoint {
+    pub endpoint_host: str,
+    pub region_name: str,
+    pub bucket: str,
+    pub style: S3Style,
+    pub use_tls: bool,
+}
+
+/// Credentials used for AWS Signature Version 4 request signing.
+@derive(std.Eq, std.Show)
+pub struct S3Credentials {
+    pub access_key: str,
+    pub secret_key: str,
+    pub session_token: Option<str>,
+}
+
+/// Canonical request inputs for AWS Signature Version 4 signing.
+@derive(std.Eq, std.Show)
+pub struct S3Request {
+    pub method: str,
+    pub host: str,
+    pub canonical_uri: str,
+    pub canonical_query: str,
+    pub payload_sha256_hex: str,
+    pub amz_date: str,
+    pub date_stamp: str,
+    pub region_name: str,
+    pub service_name: str,
+    pub extra_headers: Vec<(str, str)>,
+}
+
+/// Signed SigV4 headers and intermediate canonical artifacts for verification and transport.
+@derive(std.Eq, std.Show)
+pub struct S3SignedHeaders {
+    pub canonical_request: str,
+    pub string_to_sign: str,
+    pub signature_hex: str,
+    pub amz_date: str,
+    pub content_sha256: str,
+    pub authorization: str,
+    pub signed_headers: str,
+}
+
+/// SHA-256 hex digest of an empty request payload.
+pub fn s3_empty_payload_sha256() -> str {
+    "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+}
+
+/// Computes lowercase hex SHA-256 digest of `data`.
+pub fn s3_sha256_hex(data: [u8]) -> str {
+    std.enc.hex_32(std.crypto.sha256(data))
+}
+
+/// Formats a byte range as an HTTP `Range` header value.
+pub fn build_range_header(range: ByteRange) -> str {
+    range.to_http_header()
+}
+
+/// Builds a preconfigured endpoint descriptor for common S3-compatible providers.
+pub fn s3_endpoint_preset(
+    preset: S3ProviderPreset,
+    region_name: str,
+    bucket: str,
+    account_id: str,
+) -> S3Endpoint {
+    match preset {
+        .AwsS3 => S3Endpoint { endpoint_host: "s3.${region_name}.amazonaws.com", region_name: region_name.clone(), bucket: bucket.clone(), style: .VirtualHost, use_tls: true },
+        .CloudflareR2 => S3Endpoint { endpoint_host: "${account_id}.r2.cloudflarestorage.com", region_name: "auto", bucket: bucket.clone(), style: .PathStyle, use_tls: true },
+        .BackblazeB2 => S3Endpoint { endpoint_host: "s3.${region_name}.backblazeb2.com", region_name: region_name.clone(), bucket: bucket.clone(), style: .PathStyle, use_tls: true },
+        .Minio => S3Endpoint {
+            endpoint_host: if account_id.len > 0u64 { account_id.clone() } else { "127.0.0.1:9000" },
+            region_name: if region_name.len > 0u64 { region_name.clone() } else { "us-east-1" },
+            bucket: bucket.clone(),
+            style: .PathStyle,
+            use_tls: false,
+        },
+        .Wasabi => S3Endpoint { endpoint_host: "s3.${region_name}.wasabisys.com", region_name: region_name.clone(), bucket: bucket.clone(), style: .PathStyle, use_tls: true },
+        .Hetzner => S3Endpoint { endpoint_host: "${region_name}.your-objectstorage.com", region_name: region_name.clone(), bucket: bucket.clone(), style: .PathStyle, use_tls: true },
+    }
+}
+
+/// Builds a full HTTP(S) URL for an S3 object key using path-style or virtual-host addressing.
+pub fn build_s3_object_url(ep: S3Endpoint, key: str) -> str {
+    let scheme: str = if ep.use_tls { "https" } else { "http" }
+    let enc_key: str = encode_uri_path(normalize_remote_path(key))
+    match ep.style {
+        .VirtualHost => {
+            if enc_key.len > 0u64 { "${scheme}://${ep.bucket}.${ep.endpoint_host}/${enc_key}" }
+            else { "${scheme}://${ep.bucket}.${ep.endpoint_host}/" }
+        },
+        .PathStyle => {
+            if enc_key.len > 0u64 { "${scheme}://${ep.endpoint_host}/${ep.bucket}/${enc_key}" }
+            else { "${scheme}://${ep.endpoint_host}/${ep.bucket}/" }
+        },
+    }
+}
+
+/// Normalizes and sorts SigV4 canonical headers, overwriting matching lowercased keys.
+priv fn build_canonical_headers(req: S3Request, creds: S3Credentials) -> (str, str) fails { ProviderError } {
+    let pairs: Vec<(str, str)> = [
+        ("host", std.text.trim(req.host)),
+        ("x-amz-content-sha256", std.text.trim(req.payload_sha256_hex)),
+        ("x-amz-date", std.text.trim(req.amz_date)),
+    ]
+    if creds.session_token is .Some(tok) {
+        let trimmed_tok: str = std.text.trim(tok)
+        if trimmed_tok.len > 0u64 { pairs.push(("x-amz-security-token", trimmed_tok)) }
+    }
+    for (raw_name, raw_val) in req.extra_headers {
+        let k: str = ascii_lower(std.text.trim(raw_name))
+        let v: str = std.text.trim(raw_val)
+        if k.len == 0u64 { fail ProviderError.InvalidState { detail: "S3 header name must not be empty" } }
+        let replaced: bool = false
+        let idx: u64 = 0u64
+        while idx < pairs.len() {
+            let (existing_k, _) = pairs[idx]
+            if existing_k == k {
+                pairs[idx] = (k.clone(), v.clone())
+                replaced = true
+                break
+            }
+            idx += 1u64
+        }
+        if !replaced { pairs.push((k, v)) }
+    }
+    pairs.sort_by_key(|p| { let (k, _) = p; k.clone() })
+    let canonical_hdrs: str = ""
+    let signed_hdrs: str = ""
+    let i: u64 = 0u64
+    while i < pairs.len() {
+        let (k, v) = pairs[i]
+        canonical_hdrs = "${canonical_hdrs}${k}:${v}\n"
+        signed_hdrs = if i == 0u64 { k.clone() } else { "${signed_hdrs};${k}" }
+        i += 1u64
+    }
+    (canonical_hdrs, signed_hdrs)
+}
+
+/// Derives the 4-step AWS SigV4 HMAC-SHA256 signing key.
+priv fn derive_signing_key(secret_key: str, req: S3Request) -> [u8; 32] {
+    let k_date: [u8; 32] = std.crypto.hmac_sha256("AWS4${secret_key}", req.date_stamp)
+    let k_region_name: [u8; 32] = std.crypto.hmac_sha256(k_date, req.region_name)
+    let k_service: [u8; 32] = std.crypto.hmac_sha256(k_region_name, req.service_name)
+    std.crypto.hmac_sha256(k_service, "aws4_request")
+}
+
+/// Signs an S3 request with `AWS4-HMAC-SHA256` and returns all required headers.
+pub fn sign_s3_request(creds: S3Credentials, req: S3Request) -> S3SignedHeaders fails { ProviderError } {
+    if creds.access_key.len == 0u64 || creds.secret_key.len == 0u64 {
+        fail ProviderError.InvalidState { detail: "S3 credentials must include access_key and secret_key" }
+    }
+    if req.region_name.len == 0u64 || req.service_name.len == 0u64 || req.date_stamp.len != 8u64 {
+        fail ProviderError.InvalidState { detail: "invalid S3 SigV4 region_name, service_name, or date_stamp" }
+    }
+    let uri: str = if req.canonical_uri.len == 0u64 { "/" } else { req.canonical_uri }
+    let (canonical_hdrs, signed_hdrs) = build_canonical_headers(req, creds)?
+    let canonical_request: str = "${req.method}\n${uri}\n${req.canonical_query}\n${canonical_hdrs}\n${signed_hdrs}\n${req.payload_sha256_hex}"
+    let hashed_req: str = s3_sha256_hex(canonical_request)
+    let scope: str = "${req.date_stamp}/${req.region_name}/${req.service_name}/aws4_request"
+    let string_to_sign: str = "AWS4-HMAC-SHA256\n${req.amz_date}\n${scope}\n${hashed_req}"
+    let k_signing: [u8; 32] = derive_signing_key(creds.secret_key, req)
+    let sig_hex: str = std.enc.hex_32(std.crypto.hmac_sha256(k_signing, string_to_sign))
+    let auth: str = "AWS4-HMAC-SHA256 Credential=${creds.access_key}/${scope}, SignedHeaders=${signed_hdrs}, Signature=${sig_hex}"
+    S3SignedHeaders {
+        canonical_request,
+        string_to_sign,
+        signature_hex: sig_hex,
+        amz_date: req.amz_date.clone(),
+        content_sha256: req.payload_sha256_hex.clone(),
+        authorization: auth,
+        signed_headers: signed_hdrs,
+    }
+}
+
+/// Parses an S3 `ListObjectsV2` XML response into `RemoteObject` entries using `pkg/xml`.
+pub fn parse_list_objects_v2_xml(xml_body: str) -> Vec<RemoteObject> fails { ProviderError } {
+    let scanner: xml.Scanner = xml.Scanner.new()
+    scanner.push(xml_body)
+    scanner.finish()
+    let out: Vec<RemoteObject> = []
+    let in_contents: bool = false
+    let in_prefix: bool = false
+    let cur_tag: str = ""
+    let cur_key: str = ""
+    let cur_size: u64 = 0u64
+    let cur_etag: str = ""
+    let cur_mtime: i64 = 0i64
+    loop {
+        let step: xml.Step = try { scanner.next()? } catch {
+            _ => fail ProviderError.InvalidResponse { detail: "malformed S3 ListObjectsV2 XML" },
+        }
+        let buf: [u8] = scanner.buffer()
+        match step {
+            .Eof | .NeedMore => break,
+            .Token { token } => match token.kind {
+                .StartTag => {
+                    if token.named(buf, "Contents") {
+                        in_contents = true
+                        cur_key = ""; cur_size = 0u64; cur_etag = ""; cur_mtime = 0i64
+                    } else if token.named(buf, "CommonPrefixes") {
+                        in_prefix = true; cur_key = ""
+                    } else if in_contents || in_prefix {
+                        cur_tag = std.text.from_utf8_lossy(token.local(buf))
+                    }
+                },
+                .Text | .Cdata => {
+                    let text: str = xml.decode(token.content(buf))
+                    if in_contents {
+                        if cur_tag == "Key" { cur_key = "${cur_key}${text}" }
+                        else if cur_tag == "ETag" { cur_etag = "${cur_etag}${text}" }
+                        else if cur_tag == "LastModified" { cur_mtime = parse_rfc3339_unix(text) }
+                        else if cur_tag == "Size" { cur_size = std.text.parse_u64(std.text.trim(text)) ?? 0u64 }
+                    } else if in_prefix && cur_tag == "Prefix" {
+                        cur_key = "${cur_key}${text}"
+                    }
+                },
+                .EndTag => {
+                    if token.named(buf, "Contents") && in_contents {
+                        let norm: str = normalize_remote_path(cur_key)
+                        let is_dir: bool = std.text.ends_with(cur_key, "/") && cur_size == 0u64
+                        if norm.len > 0u64 {
+                            out.push(RemoteObject { path: norm, size_bytes: cur_size, etag: strip_quotes(cur_etag), mtime_unix: cur_mtime, is_dir })
+                        }
+                        in_contents = false; cur_tag = ""
+                    } else if token.named(buf, "CommonPrefixes") && in_prefix {
+                        let norm: str = normalize_remote_path(cur_key)
+                        if norm.len > 0u64 {
+                            out.push(RemoteObject { path: norm, size_bytes: 0u64, etag: "", mtime_unix: 0i64, is_dir: true })
+                        }
+                        in_prefix = false; cur_tag = ""
+                    } else {
+                        cur_tag = ""
+                    }
+                },
+                _ => (),
+            },
+        }
+    }
+    out
+}

@@ -1,0 +1,60 @@
+namespace strata_core
+
+/// Structured error codes exposed across Strata layers.
+@derive(Eq, Hash, Copy, Show)
+pub enum StrataErrorCode {
+    InvalidPath,
+    IgnoredEntry,
+    AuthRequired,
+    KeyringUnavailable,
+    RemoteNotFound,
+    ConflictDetected,
+    NetworkTimeout,
+    QuotaExceeded,
+    EncryptionError,
+    ConfigCorrupted,
+    IoFailure,
+    Internal,
+}
+
+/// Typed, secret-redacted domain error.
+@derive(Eq)
+pub struct StrataError {
+    pub code: StrataErrorCode,
+    pub message: str,
+    pub remediation: str,
+    pub recoverable: bool,
+}
+
+/// Constructs a `StrataError` and scrubs secrets from both `message` and `remediation`.
+pub fn StrataError.new(
+    code: StrataErrorCode,
+    message: str,
+    remediation: str,
+    recoverable: bool,
+) -> StrataError {
+    StrataError {
+        code,
+        message: redact_secrets(message),
+        remediation: redact_secrets(remediation),
+        recoverable,
+    }
+}
+
+/// Stable short tag for logging and IPC display.
+pub fn StrataErrorCode.label(code: StrataErrorCode) -> str {
+    match code {
+        StrataErrorCode.InvalidPath => "invalid_path",
+        StrataErrorCode.IgnoredEntry => "ignored_entry",
+        StrataErrorCode.AuthRequired => "auth_required",
+        StrataErrorCode.KeyringUnavailable => "keyring_unavailable",
+        StrataErrorCode.RemoteNotFound => "remote_not_found",
+        StrataErrorCode.ConflictDetected => "conflict_detected",
+        StrataErrorCode.NetworkTimeout => "network_timeout",
+        StrataErrorCode.QuotaExceeded => "quota_exceeded",
+        StrataErrorCode.EncryptionError => "encryption_error",
+        StrataErrorCode.ConfigCorrupted => "config_corrupted",
+        StrataErrorCode.IoFailure => "io_failure",
+        StrataErrorCode.Internal => "internal",
+    }
+}

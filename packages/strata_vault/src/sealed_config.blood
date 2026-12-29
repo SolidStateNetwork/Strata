@@ -1,0 +1,177 @@
+namespace strata_vault
+
+/// 8-byte magic header `"SVCFG1\x00\x01"`.
+pub const SVCFG1_MAGIC: [u8; 8] = [83u8, 86u8, 67u8, 70u8, 71u8, 49u8, 0u8, 1u8]
+/// Header size in bytes: 8-byte magic + 12-byte nonce.
+pub const SVCFG1_HEADER_LEN: u64 = 20
+/// Default keyring slot name for the 256-bit configuration master key.
+pub const DEFAULT_CONFIG_KEY_SLOT: str = "master-config-key"
+
+priv fn config_aad(header: [u8], slot: str) -> Vec<u8> {
+    let b = std.bytes.Bytes.with_capacity(header.len() + slot.len())
+    b.push_bytes(header)
+    b.push_str(slot)
+    b.into_vec()
+}
+
+priv fn random_bytes_32() -> [u8; 32] needs { std.sys.Random } fails { VaultError } {
+    let res = try { std.sys.Random.bytes(32)? }
+    let v = match res {
+        .Ok(b) => b,
+        .Err(_) => fail VaultError.KeyringUnavailable,
+    }
+    if v.len() != 32 {
+        v.zeroize()
+        fail VaultError.KeyringUnavailable
+    }
+    let out = [0u8; 32]
+    for i in 0..32 {
+        out[i] = v[i]
+    }
+    v.zeroize()
+    out
+}
+
+priv fn random_bytes_12() -> [u8; 12] needs { std.sys.Random } fails { VaultError } {
+    let res = try { std.sys.Random.bytes(12)? }
+    let v = match res {
+        .Ok(b) => b,
+        .Err(_) => fail VaultError.KeyringUnavailable,
+    }
+    if v.len() != 12 {
+        v.zeroize()
+        fail VaultError.KeyringUnavailable
+    }
+    let out = [0u8; 12]
+    for i in 0..12 {
+        out[i] = v[i]
+    }
+    v.zeroize()
+    out
+}
+
+/// Fetches the 256-bit master config key from `Keyring`, creating and storing one if absent.
+pub fn ensure_master_key(slot: str) -> [u8; 32] needs { Keyring, std.sys.Random } fails { VaultError } {
+    if slot.len() == 0 {
+        fail VaultError.InvalidConfig
+    }
+    let existing = try { Keyring.get_secret(slot)? }
+    match existing {
+        .Ok(bytes) => {
+            if bytes.len() != 32 {
+                bytes.zeroize()
+                fail VaultError.InvalidConfig
+            }
+            let out = [0u8; 32]
+            for i in 0..32 {
+                out[i] = bytes[i]
+            }
+            bytes.zeroize()
+            out
+        }
+        .Err(.NotFound) => {
+            let fresh = random_bytes_32()?
+            let store_res = try { Keyring.set_secret(slot, fresh)? }
+            if store_res is .Err(e) {
+                std.mem.volatile_zero(mut fresh)
+                fail e
+            }
+            fresh
+        }
+        .Err(e) => fail e,
+    }
+}
+
+/// Reads an existing 256-bit master key from `Keyring` without generating a new one.
+pub fn load_master_key(slot: str) -> [u8; 32] needs { Keyring } fails { VaultError } {
+    if slot.len() == 0 {
+        fail VaultError.InvalidConfig
+    }
+    let bytes = Keyring.get_secret(slot)?
+    if bytes.len() != 32 {
+        bytes.zeroize()
+        fail VaultError.InvalidConfig
+    }
+    let out = [0u8; 32]
+    for i in 0..32 {
+        out[i] = bytes[i]
+    }
+    bytes.zeroize()
+    out
+}
+
+/// Encrypts a configuration payload into an `SVCFG1` AEAD envelope with an explicit key and nonce.
+pub fn seal_config_with_key(
+    key: [u8; 32],
+    nonce: [u8; 12],
+    slot: str,
+    payload: [u8],
+) -> Vec<u8> needs { VaultCrypto } fails { VaultError } {
+    if slot.len() == 0 {
+        fail VaultError.InvalidConfig
+    }
+    let hdr = std.bytes.Bytes.with_capacity(SVCFG1_HEADER_LEN)
+    hdr.push_bytes(SVCFG1_MAGIC)
+    hdr.push_bytes(nonce)
+    let aad = config_aad(hdr.view_of(), slot)
+    let sealed = VaultCrypto.seal_aead(key, nonce, aad, payload)?
+    let out = std.bytes.Bytes.with_capacity(SVCFG1_HEADER_LEN + sealed.len())
+    out.push_bytes(hdr.view_of())
+    out.push_bytes(sealed)
+    out.into_vec()
+}
+
+/// Decrypts and authenticates an `SVCFG1` envelope with an explicit key and bound slot name.
+pub fn open_config_with_key(
+    key: [u8; 32],
+    slot: str,
+    envelope: [u8],
+) -> Vec<u8> needs { VaultCrypto } fails { VaultError } {
+    if slot.len() == 0 {
+        fail VaultError.InvalidConfig
+    }
+    if envelope.len() < (SVCFG1_HEADER_LEN + SVLT1_TAG_LEN) {
+        fail VaultError.Truncated
+    }
+    for i in 0..8 {
+        if envelope[i] != SVCFG1_MAGIC[i] {
+            fail VaultError.BadMagic
+        }
+    }
+    let nonce = [0u8; 12]
+    for i in 0..12 {
+        nonce[i] = envelope[8 + i]
+    }
+    let aad = config_aad(envelope[0..SVCFG1_HEADER_LEN], slot)
+    VaultCrypto.open_aead(key, nonce, aad, envelope[SVCFG1_HEADER_LEN..envelope.len()])?
+}
+
+/// Seals a configuration payload using the master key in `Keyring` and a fresh random nonce.
+pub fn seal_config(slot: str, payload: [u8]) -> Vec<u8> needs { Keyring, VaultCrypto, std.sys.Random } fails { VaultError } {
+    let key = ensure_master_key(slot)?
+    let nonce_res = try { random_bytes_12()? }
+    let nonce = match nonce_res {
+        .Ok(n) => n,
+        .Err(e) => {
+            std.mem.volatile_zero(mut key)
+            fail e
+        }
+    }
+    let res = try { seal_config_with_key(key, nonce, slot, payload)? }
+    std.mem.volatile_zero(mut key)
+    match res {
+        .Ok(v) => v,
+        .Err(e) => fail e,
+    }
+}
+
+/// Opens an `SVCFG1` configuration envelope using the master key stored in `Keyring`.
+pub fn open_config(slot: str, envelope: [u8]) -> Vec<u8> needs { Keyring, VaultCrypto } fails { VaultError } {
+    let key = load_master_key(slot)?
+    let res = try { open_config_with_key(key, slot, envelope)? }
+    std.mem.volatile_zero(mut key)
+    match res {
+        .Ok(v) => v,
+        .Err(e) => fail e,
+    }
+}

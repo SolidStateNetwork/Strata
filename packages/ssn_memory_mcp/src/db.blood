@@ -1,0 +1,255 @@
+namespace ssn_memory_mcp
+
+/// Stored memory record returned by search and read operations.
+pub struct MemoryEntry {
+    pub id: i64,
+    pub ns: str,
+    pub kind: str,
+    pub title: str,
+    pub content: str,
+    pub tags: str,
+    pub created_at: i64,
+}
+
+/// Diagnostic summary produced by `memory_doctor`.
+pub struct DoctorInfo {
+    pub db_path: str,
+    pub journal_mode: str,
+    pub memories_count: i64,
+    pub instincts_count: i64,
+    pub ok: bool,
+}
+
+/// Resolves the SQLite WAL database path from `SSN_MEMORY_ROOT` or `root`.
+pub fn resolve_db_path(root: str) -> str {
+    let base = std.text.trim(root)
+    if base.len() == 0 {
+        return ".ai/.local/memory.sqlite"
+    }
+    ssn_common.join_path(base, ".ai/.local/memory.sqlite")
+}
+
+priv fn now_unix_secs() -> i64 needs { std.sys.Clock } {
+    std.sys.Clock.wall().ns / 1_000_000_000i64
+}
+
+priv fn cell_str(rows: bsqlite.RowSet, row: u64, col: u64) -> str {
+    match rows.cell(row, col) {
+        .Some(v) => bsqlite.OwnedVal.as_str(v).unwrap_or(""),
+        .None => "",
+    }
+}
+
+priv fn cell_i64(rows: bsqlite.RowSet, row: u64, col: u64) -> i64 {
+    match rows.cell(row, col) {
+        .Some(v) => bsqlite.OwnedVal.as_i64(v).unwrap_or(0i64),
+        .None => 0i64,
+    }
+}
+
+/// Opens the database in WAL mode and ensures required tables exist.
+pub fn init_schema(db_path: str) -> Result<(), str> needs { std.sys.Fs } {
+    let db = bsqlite.Database.open_rw(db_path) catch {
+        err => return .Err("failed to open db: ${bsqlite.error_text(err)}")
+    }
+    let schema_sql = std.text.concat(
+        "PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; ",
+        "CREATE TABLE IF NOT EXISTS memories (id INTEGER PRIMARY KEY AUTOINCREMENT, namespace TEXT NOT NULL, kind TEXT NOT NULL, title TEXT NOT NULL, content TEXT NOT NULL, tags TEXT NOT NULL, created_at INTEGER NOT NULL); ",
+    )
+    let full_sql = "${schema_sql}CREATE TABLE IF NOT EXISTS instincts (key TEXT PRIMARY KEY, scope TEXT NOT NULL, rule TEXT NOT NULL, confidence REAL NOT NULL, evidence TEXT NOT NULL, updated_at INTEGER NOT NULL);"
+    let res: Result<(), str> = match try db.exec(full_sql) {
+        .Ok(_) => .Ok(()),
+        .Err(err) => .Err("schema init failed: ${bsqlite.error_text(err)}"),
+    }
+    db.close()
+    res
+}
+
+/// Inserts a validated memory record and returns its assigned row id.
+pub fn save_memory(
+    db_path: str,
+    ns: str,
+    kind: str,
+    title: str,
+    content: str,
+    tags: str,
+) -> Result<i64, str> needs { std.sys.Fs, std.sys.Clock } {
+    if init_schema(db_path) is .Err(e) { return .Err(e) }
+    let db = bsqlite.Database.open_rw(db_path) catch {
+        err => return .Err("open failed: ${bsqlite.error_text(err)}")
+    }
+    let ts = now_unix_secs()
+    let params: Vec<bsqlite.OwnedVal> = [
+        bsqlite.OwnedVal.text(ns),
+        bsqlite.OwnedVal.text(kind),
+        bsqlite.OwnedVal.text(title),
+        bsqlite.OwnedVal.text(content),
+        bsqlite.OwnedVal.text(tags),
+        bsqlite.OwnedVal.Int(ts),
+    ]
+    let sql = "INSERT INTO memories (namespace, kind, title, content, tags, created_at) VALUES (?, ?, ?, ?, ?, ?)"
+    let out: Result<i64, str> = match try db.exec_params(sql, params) {
+        .Ok(_) => .Ok(db.last_insert_rowid()),
+        .Err(err) => .Err("insert failed: ${bsqlite.error_text(err)}"),
+    }
+    db.close()
+    out
+}
+
+/// Searches memory records using parameterized LIKE matching across title, content, and tags.
+pub fn search_memories(
+    db_path: str,
+    query: str,
+    ns: str,
+    limit: i64,
+) -> Result<Vec<MemoryEntry>, str> needs { std.sys.Fs } {
+    if init_schema(db_path) is .Err(e) { return .Err(e) }
+    let db = bsqlite.Database.open_rw(db_path) catch {
+        err => return .Err("open failed: ${bsqlite.error_text(err)}")
+    }
+    let safe_limit = if limit <= 0i64 { 20i64 } else if limit > 100i64 { 100i64 } else { limit }
+    let pattern = "%${query}%"
+    let rows_res = if ns.len() > 0 {
+        let params: Vec<bsqlite.OwnedVal> = [
+            bsqlite.OwnedVal.text(ns),
+            bsqlite.OwnedVal.text(pattern),
+            bsqlite.OwnedVal.text(pattern),
+            bsqlite.OwnedVal.text(pattern),
+            bsqlite.OwnedVal.Int(safe_limit),
+        ]
+        try db.query_params(
+            "SELECT id, namespace, kind, title, content, tags, created_at FROM memories WHERE namespace = ? AND (title LIKE ? OR content LIKE ? OR tags LIKE ?) ORDER BY id DESC LIMIT ?",
+            params,
+        )
+    } else {
+        let params: Vec<bsqlite.OwnedVal> = [
+            bsqlite.OwnedVal.text(pattern),
+            bsqlite.OwnedVal.text(pattern),
+            bsqlite.OwnedVal.text(pattern),
+            bsqlite.OwnedVal.Int(safe_limit),
+        ]
+        try db.query_params(
+            "SELECT id, namespace, kind, title, content, tags, created_at FROM memories WHERE title LIKE ? OR content LIKE ? OR tags LIKE ? ORDER BY id DESC LIMIT ?",
+            params,
+        )
+    }
+    let out: Result<Vec<MemoryEntry>, str> = match rows_res {
+        .Ok(rows) => {
+            let entries: Vec<MemoryEntry> = []
+            let i: u64 = 0
+            while i < rows.len() {
+                entries.push(MemoryEntry {
+                    id: cell_i64(rows, i, 0u64),
+                    ns: cell_str(rows, i, 1u64),
+                    kind: cell_str(rows, i, 2u64),
+                    title: cell_str(rows, i, 3u64),
+                    content: cell_str(rows, i, 4u64),
+                    tags: cell_str(rows, i, 5u64),
+                    created_at: cell_i64(rows, i, 6u64),
+                })
+                i = i + 1
+            }
+            .Ok(entries)
+        }
+        .Err(err) => .Err("search failed: ${bsqlite.error_text(err)}"),
+    }
+    db.close()
+    out
+}
+
+/// Reads a single memory entry by numeric id.
+pub fn read_memory(db_path: str, id: i64) -> Result<Option<MemoryEntry>, str> needs { std.sys.Fs } {
+    if init_schema(db_path) is .Err(e) { return .Err(e) }
+    let db = bsqlite.Database.open_rw(db_path) catch {
+        err => return .Err("open failed: ${bsqlite.error_text(err)}")
+    }
+    let params: Vec<bsqlite.OwnedVal> = [bsqlite.OwnedVal.Int(id)]
+    let out: Result<Option<MemoryEntry>, str> = match try db.query_params(
+        "SELECT id, namespace, kind, title, content, tags, created_at FROM memories WHERE id = ?",
+        params,
+    ) {
+        .Ok(rows) => {
+            if rows.is_empty() {
+                .Ok(.None)
+            } else {
+                .Ok(.Some(MemoryEntry {
+                    id: cell_i64(rows, 0u64, 0u64),
+                    ns: cell_str(rows, 0u64, 1u64),
+                    kind: cell_str(rows, 0u64, 2u64),
+                    title: cell_str(rows, 0u64, 3u64),
+                    content: cell_str(rows, 0u64, 4u64),
+                    tags: cell_str(rows, 0u64, 5u64),
+                    created_at: cell_i64(rows, 0u64, 6u64),
+                }))
+            }
+        }
+        .Err(err) => .Err("read failed: ${bsqlite.error_text(err)}"),
+    }
+    db.close()
+    out
+}
+
+/// Inserts or replaces an instinct rule atomically inside a transaction.
+pub fn upsert_instinct(
+    db_path: str,
+    key: str,
+    scope: str,
+    rule: str,
+    confidence: f64,
+    evidence: str,
+) -> Result<(), str> needs { std.sys.Fs, std.sys.Clock } {
+    if init_schema(db_path) is .Err(e) { return .Err(e) }
+    let db = bsqlite.Database.open_rw(db_path) catch {
+        err => return .Err("open failed: ${bsqlite.error_text(err)}")
+    }
+    let ts = now_unix_secs()
+    let del_params: Vec<bsqlite.OwnedVal> = [bsqlite.OwnedVal.text(key)]
+    let ins_params: Vec<bsqlite.OwnedVal> = [
+        bsqlite.OwnedVal.text(key),
+        bsqlite.OwnedVal.text(scope),
+        bsqlite.OwnedVal.text(rule),
+        bsqlite.OwnedVal.Real(confidence),
+        bsqlite.OwnedVal.text(evidence),
+        bsqlite.OwnedVal.Int(ts),
+    ]
+    let out: Result<(), str> = db.transaction(|mut tx| {
+        let _ = tx.exec_params("DELETE FROM instincts WHERE key = ?", del_params)?
+        let _ = tx.exec_params(
+            "INSERT INTO instincts (key, scope, rule, confidence, evidence, updated_at) VALUES (?, ?, ?, ?, ?, ?)",
+            ins_params,
+        )?
+        .Ok(())
+    }) catch {
+        err => .Err("instinct upsert failed: ${bsqlite.error_text(err)}"),
+    }
+    db.close()
+    out
+}
+
+/// Inspects WAL mode and row counts for `memory_doctor`.
+pub fn doctor_info(db_path: str) -> Result<DoctorInfo, str> needs { std.sys.Fs } {
+    if init_schema(db_path) is .Err(e) { return .Err(e) }
+    let db = bsqlite.Database.open_rw(db_path) catch {
+        err => return .Err("open failed: ${bsqlite.error_text(err)}")
+    }
+    let jm = match try db.query("PRAGMA journal_mode") {
+        .Ok(r) => if r.is_empty() { "unknown" } else { cell_str(r, 0u64, 0u64) },
+        .Err(_) => "unknown",
+    }
+    let mem_c = match try db.query("SELECT COUNT(*) FROM memories") {
+        .Ok(r) => if r.is_empty() { 0i64 } else { cell_i64(r, 0u64, 0u64) },
+        .Err(_) => -1i64,
+    }
+    let ins_c = match try db.query("SELECT COUNT(*) FROM instincts") {
+        .Ok(r) => if r.is_empty() { 0i64 } else { cell_i64(r, 0u64, 0u64) },
+        .Err(_) => -1i64,
+    }
+    db.close()
+    .Ok(DoctorInfo {
+        db_path: db_path.clone(),
+        journal_mode: jm,
+        memories_count: mem_c,
+        instincts_count: ins_c,
+        ok: mem_c >= 0i64 && ins_c >= 0i64,
+    })
+}

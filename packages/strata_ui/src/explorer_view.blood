@@ -1,0 +1,137 @@
+namespace strata_ui
+
+/// Renders the human-readable badge label for a `SyncState`.
+pub fn sync_state_label(state: strata_core.SyncState) -> str {
+    match state {
+        strata_core.SyncState.Synced => "Synced",
+        strata_core.SyncState.Streaming => "Streaming",
+        strata_core.SyncState.Syncing => "Syncing",
+        strata_core.SyncState.Conflict => "Conflict",
+        strata_core.SyncState.Paused => "Paused",
+    }
+}
+
+/// Checks if a node matches the current search filter query.
+pub fn node_matches_search(node: strata_core.FolderNode, query: str) -> bool {
+    if std.text.len(query) == 0u64 { return true }
+    std.text.contains(node.name, query) || std.text.contains(node.rel_path, query)
+}
+
+/// Renders the ExplorerCockpit route: mode banner, toolbar, 4-state boundary, and 28px folder tree.
+pub fn draw_explorer(s: AppState, th: UiTheme, mut v: ui.View<Msg>) {
+    let rem = active_remote(s)
+    let st_banner = card_style(mut v, th, 10.0)
+    let st_title = text_style(mut v, th.text_primary, 13.0)
+    let st_muted = text_style(mut v, th.text_muted, 11.0)
+    let st_btn = btn_secondary(mut v, th)
+    let st_accent = badge_style(mut v, th.elevated, th.accent, th.accent)
+    let st_ok = badge_style(mut v, th.elevated, th.success, th.border)
+    let st_warn = badge_style(mut v, th.elevated, th.danger, th.danger)
+    let st_row_hdr = panel_style(mut v, th.surface, th.border, 1.0, ui.Insets.xy(10.0, 5.0))
+    let st_row_plain = panel_style(mut v, th.canvas, th.border, 0.0, ui.Insets.xy(10.0, 4.0))
+    let st_row_sel = panel_style(mut v, th.elevated, th.border, 1.0, ui.Insets.xy(10.0, 4.0))
+    let st_mono = mono_style(mut v, th.text_muted, 11.0)
+    let st_chip = btn_secondary(mut v, th)
+
+    v.col("explorer", ui.Box { w: .Fill, h: .Fill, gap: 10.0, pad: ui.Insets.all(14.0) }) { mut v =>
+        // Mode & Encryption Status Banner
+        v.row("mode_banner", ui.Box { w: .Fill, h: .Hug, gap: 10.0, align: .Center, style: st_banner }) { mut v =>
+            v.col("banner_info", ui.Box { w: .Fill, h: .Hug, gap: 2.0 }) { mut v =>
+                v.row("banner_head", ui.Box { w: .Hug, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+                    v.text("banner_mode", "${strata_core.storage_mode_label(rem.storage_mode)} Mode", st_title)
+                    if rem.encrypted {
+                        v.text("vault_badge", "SVLT1 VAULT", st_accent)
+                    }
+                    v.text("cache_badge", "VFS ${s.cache_limit_gib} GiB", st_ok)
+                }
+                v.text("banner_sub", "Endpoint: ${rem.endpoint}  |  Mount: ${rem.root_path}", st_muted)
+            }
+            v.button_styled("btn_new_vault", "Add Remote", st_btn, Msg.Navigate { route: strata_core.AppRoute.Onboarding })
+            v.button_styled("btn_inspector", "Inspector", st_btn, Msg.OpenOverlay { overlay: ActiveOverlay.InspectorDrawer })
+        }
+
+        // Toolbar: Selective Sync + State Preview chips
+        v.row("explorer_toolbar", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+            let sync_lbl = if s.selective_sync { "Selective Sync: ON" } else { "Selective Sync: OFF" }
+            v.button_styled("btn_sel_sync", sync_lbl, st_chip, Msg.ToggleSelectiveSync)
+            v.button_styled("btn_st_pop", "Data", st_chip, Msg.SetViewState { state: ViewDataState.Populated })
+            v.button_styled("btn_st_load", "Load", st_chip, Msg.SetViewState { state: ViewDataState.Loading })
+            v.button_styled("btn_st_empty", "Empty", st_chip, Msg.SetViewState { state: ViewDataState.Empty })
+            v.button_styled("btn_st_err", "Error", st_chip, Msg.SetViewState { state: ViewDataState.Error })
+            v.space()
+            v.text("filter_hint", "Rows: ${s.nodes.len()}", st_muted)
+        }
+
+        // Explicit 4-State View Boundary
+        match s.view_state {
+            ViewDataState.Loading => {
+                v.col("state_loading", ui.Box { w: .Fill, h: .Fill, gap: 8.0, align: .Center, justify: .Center, style: st_banner }) { mut v =>
+                    v.text("ld_title", "Scanning virtual directory tree...", st_title)
+                    v.text("ld_sub", "Querying remote index and local VFS cache metadata", st_muted)
+                }
+            }
+            ViewDataState.Empty => {
+                v.col("state_empty", ui.Box { w: .Fill, h: .Fill, gap: 8.0, align: .Center, justify: .Center, style: st_banner }) { mut v =>
+                    v.text("em_title", "No files match your filter", st_title)
+                    v.text("em_sub", "Clear the search query or connect another remote.", st_muted)
+                    v.button_styled("em_cta", "Clear Filter", st_btn, Msg.SetSearch { query: "" })
+                }
+            }
+            ViewDataState.Error => {
+                v.col("state_error", ui.Box { w: .Fill, h: .Fill, gap: 8.0, align: .Center, justify: .Center, style: st_banner }) { mut v =>
+                    v.text("er_title", "Remote index temporarily unreachable", st_title)
+                    v.text("er_sub", "Check network connectivity or retry the preflight doctor.", st_muted)
+                    v.button_styled("er_retry", "Retry Sync", st_btn, Msg.SetViewState { state: ViewDataState.Populated })
+                }
+            }
+            ViewDataState.Populated => {
+                // Table header
+                v.row("tree_header", ui.Box { w: .Fill, h: .Fixed { pt: 28.0 }, gap: 8.0, align: .Center, style: st_row_hdr }) { mut v =>
+                    v.text("th_name", "Name", st_muted)
+                    v.space()
+                    v.text("th_flags", "Flags", st_muted)
+                    v.text("th_size", "Size", st_muted)
+                    v.text("th_state", "State", st_muted)
+                    v.text("th_act", "Action", st_muted)
+                }
+                // Virtualized 28px rows
+                v.scroll("tree_scroll", ui.Box { w: .Fill, h: .Fill, gap: 2.0 }) { mut v =>
+                    let i: u64 = 0u64
+                    while i < s.nodes.len() {
+                        let node = s.nodes[i]
+                        if node_matches_search(node, s.search_query) {
+                            let is_sel = node.rel_path == s.selected_node_path
+                            let row_st = if is_sel { st_row_sel } else { st_row_plain }
+                            let prefix = if node.is_dir { "[DIR] " } else { "      " }
+                            let size_str = strata_core.format_bytes(node.size_bytes)
+                            let state_lbl = sync_state_label(node.sync_state)
+                            let st_badge = match node.sync_state {
+                                strata_core.SyncState.Conflict => st_warn,
+                                strata_core.SyncState.Synced => st_ok,
+                                _ => st_accent,
+                            }
+                            let pin_lbl = if node.pinned_offline { "Unpin" } else { "Pin" }
+                            let rel_sel = node.rel_path.clone()
+                            let rel_pin = node.rel_path.clone()
+                            v.row_ix(i, ui.Box { w: .Fill, h: .Fixed { pt: 28.0 }, gap: 8.0, align: .Center, style: row_st }) { mut v =>
+                                v.on_click(Msg.SelectNode { rel_path: rel_sel })
+                                v.text("nm", "${prefix}${node.name}", st_title)
+                                v.space()
+                                if node.pinned_offline {
+                                    v.text("pin_b", "PINNED", st_ok)
+                                }
+                                if rem.encrypted && node.name == "Vault-Keys" {
+                                    v.text("vlt_b", "VAULT", st_accent)
+                                }
+                                v.text("sz", size_str, st_mono)
+                                v.text("st", state_lbl, st_badge)
+                                v.button_styled("pin_btn", pin_lbl, st_btn, Msg.TogglePin { rel_path: rel_pin })
+                            }
+                        }
+                        i = i + 1u64
+                    }
+                }
+            }
+        }
+    }
+}

@@ -1,0 +1,261 @@
+namespace ssn_hooks
+
+/// Extracted fields from a hook stdin JSON payload.
+pub struct HookPayload {
+    pub tool: str,
+    pub command: str,
+    pub file_path: str,
+    pub continuation_active: bool,
+    pub modified_files: Vec<str>,
+    pub valid: bool,
+    pub error: str,
+}
+
+/// Escapes a string for safe embedding inside a JSON double-quoted string literal.
+pub fn json_escape(s: str) -> str {
+    let b = std.bytes.Bytes.new()
+    let i: u64 = 0
+    while i < s.len() {
+        let ch = s.byte(i)
+        if ch == 34u8 {
+            b.push_str("\\\"")
+        } else if ch == 92u8 {
+            b.push_str("\\\\")
+        } else if ch == 10u8 {
+            b.push_str("\\n")
+        } else if ch == 13u8 {
+            b.push_str("\\r")
+        } else if ch == 9u8 {
+            b.push_str("\\t")
+        } else if ch < 32u8 {
+            b.push_str(" ")
+        } else {
+            b.push_byte(ch)
+        }
+        i = i + 1
+    }
+    b.into_str_lossy()
+}
+
+priv fn skip_ws(s: str, start: u64) -> u64 {
+    let i = start
+    while i < s.len() {
+        let c = s.byte(i)
+        if c == 32u8 || c == 9u8 || c == 10u8 || c == 13u8 {
+            i = i + 1
+        } else {
+            break
+        }
+    }
+    i
+}
+
+priv fn hex_val(b: u8) -> u32 {
+    if b >= 48u8 && b <= 57u8 {
+        (b - 48u8).to_u32()
+    } else if b >= 65u8 && b <= 70u8 {
+        (b - 55u8).to_u32()
+    } else if b >= 97u8 && b <= 102u8 {
+        (b - 87u8).to_u32()
+    } else {
+        0u32
+    }
+}
+
+priv struct StrRes {
+    val: str,
+    next: u64,
+    ok: bool,
+}
+
+priv fn read_json_str(s: str, start: u64) -> StrRes {
+    if start >= s.len() || s.byte(start) != 34u8 {
+        return StrRes { val: "", next: start, ok: false }
+    }
+    let out = std.bytes.Bytes.new()
+    let i = start + 1
+    while i < s.len() {
+        let c = s.byte(i)
+        if c == 34u8 {
+            return StrRes { val: out.into_str_lossy(), next: i + 1, ok: true }
+        }
+        if c == 92u8 && i + 1 < s.len() {
+            let e = s.byte(i + 1)
+            if e == 34u8 { out.push_byte(34u8); i = i + 2 }
+            else if e == 92u8 { out.push_byte(92u8); i = i + 2 }
+            else if e == 47u8 { out.push_byte(47u8); i = i + 2 }
+            else if e == 98u8 { out.push_byte(8u8); i = i + 2 }
+            else if e == 102u8 { out.push_byte(12u8); i = i + 2 }
+            else if e == 110u8 { out.push_byte(10u8); i = i + 2 }
+            else if e == 114u8 { out.push_byte(13u8); i = i + 2 }
+            else if e == 116u8 { out.push_byte(9u8); i = i + 2 }
+            else if e == 117u8 && i + 6 <= s.len() {
+                let cp = (hex_val(s.byte(i + 2)) << 12)
+                    | (hex_val(s.byte(i + 3)) << 8)
+                    | (hex_val(s.byte(i + 4)) << 4)
+                    | hex_val(s.byte(i + 5))
+                if cp < 128u32 {
+                    out.push_byte(cp.to_u8())
+                } else {
+                    out.push_str(ssn_common.slice_str(s, i, i + 6))
+                }
+                i = i + 6
+            } else {
+                out.push_byte(e)
+                i = i + 2
+            }
+        } else {
+            out.push_byte(c)
+            i = i + 1
+        }
+    }
+    StrRes { val: "", next: i, ok: false }
+}
+
+priv fn skip_json_val(s: str, start: u64) -> u64 {
+    let i = skip_ws(s, start)
+    if i >= s.len() { return i }
+    let c = s.byte(i)
+    if c == 34u8 {
+        let r = read_json_str(s, i)
+        return r.next
+    }
+    if c == 123u8 || c == 91u8 {
+        let depth: i64 = 1
+        i = i + 1
+        while i < s.len() && depth > 0 {
+            let b = s.byte(i)
+            if b == 34u8 {
+                let r = read_json_str(s, i)
+                i = r.next
+                continue
+            }
+            if b == 123u8 || b == 91u8 { depth = depth + 1 }
+            else if b == 125u8 || b == 93u8 { depth = depth - 1 }
+            i = i + 1
+        }
+        return i
+    }
+    while i < s.len() {
+        let b = s.byte(i)
+        if b == 44u8 || b == 125u8 || b == 93u8 || b == 32u8 || b == 9u8 || b == 10u8 || b == 13u8 {
+            break
+        }
+        i = i + 1
+    }
+    i
+}
+
+priv fn read_str_array(s: str, start: u64) -> Vec<str> {
+    let out: Vec<str> = []
+    let i = skip_ws(s, start)
+    if i >= s.len() || s.byte(i) != 91u8 {
+        return out
+    }
+    i = i + 1
+    while i < s.len() {
+        i = skip_ws(s, i)
+        if i >= s.len() || s.byte(i) == 93u8 { break }
+        if s.byte(i) == 34u8 {
+            let r = read_json_str(s, i)
+            if r.ok && r.val.len() > 0 {
+                out.push(r.val)
+            }
+            i = r.next
+        } else {
+            i = skip_json_val(s, i)
+        }
+        i = skip_ws(s, i)
+        if i < s.len() && s.byte(i) == 44u8 {
+            i = i + 1
+        }
+    }
+    out
+}
+
+priv fn is_container_key(key: str) -> bool {
+    key == "tool_input" || key == "toolInput" || key == "arguments" || key == "args"
+        || key == "input" || key == "params" || key == "toolCall"
+}
+
+priv fn scan_object(s: str, start: u64, mut out: HookPayload, depth: u64) {
+    if depth > 4u64 { return }
+    let i = skip_ws(s, start)
+    if i >= s.len() || s.byte(i) != 123u8 { return }
+    i = i + 1
+    while i < s.len() {
+        i = skip_ws(s, i)
+        if i >= s.len() || s.byte(i) == 125u8 { break }
+        if s.byte(i) != 34u8 {
+            i = skip_json_val(s, i)
+            continue
+        }
+        let kr = read_json_str(s, i)
+        if !kr.ok { break }
+        let key = kr.val
+        i = skip_ws(s, kr.next)
+        if i >= s.len() || s.byte(i) != 58u8 { break }
+        i = skip_ws(s, i + 1)
+        if i >= s.len() { break }
+        let vc = s.byte(i)
+        if vc == 34u8 {
+            let vr = read_json_str(s, i)
+            if vr.ok {
+                let val = vr.val
+                if (key == "tool" || key == "tool_name" || key == "toolName" || key == "name") && out.tool.len() == 0 {
+                    out.tool = val
+                } else if (key == "command" || key == "CommandLine" || key == "cmd") && out.command.len() == 0 {
+                    out.command = val
+                } else if (key == "file_path" || key == "filePath" || key == "TargetFile" || key == "path" || key == "target_file") && out.file_path.len() == 0 {
+                    out.file_path = val
+                }
+            }
+            i = vr.next
+        } else if vc == 116u8 && ssn_common.slice_str(s, i, i + 4) == "true" {
+            if key == "continuationActive" || key == "stop_hook_active" || key == "stopHookActive" {
+                out.continuation_active = true
+            }
+            i = i + 4
+        } else if vc == 123u8 && is_container_key(key) {
+            scan_object(s, i, mut out, depth + 1)
+            i = skip_json_val(s, i)
+        } else if vc == 91u8 && (key == "modifiedFiles" || key == "modified_files" || key == "paths" || key == "files") {
+            let arr = read_str_array(s, i)
+            for item in arr {
+                out.modified_files.push(item.clone())
+            }
+            i = skip_json_val(s, i)
+        } else {
+            i = skip_json_val(s, i)
+        }
+        i = skip_ws(s, i)
+        if i < s.len() && s.byte(i) == 44u8 {
+            i = i + 1
+        }
+    }
+}
+
+/// Parses a hook stdin JSON payload into structured fields; empty input is treated as an empty allow object.
+pub fn parse_hook_payload(raw: str) -> HookPayload {
+    let payload = HookPayload {
+        tool: "",
+        command: "",
+        file_path: "",
+        continuation_active: false,
+        modified_files: [],
+        valid: true,
+        error: "",
+    }
+    let trimmed = std.text.trim(raw)
+    if trimmed.len() == 0 {
+        return payload
+    }
+    let errs = ssn_common.validate_json_no_duplicates(trimmed)
+    if !errs.is_empty() {
+        payload.valid = false
+        payload.error = errs[0].clone()
+        return payload
+    }
+    scan_object(trimmed, 0, mut payload, 0u64)
+    payload
+}

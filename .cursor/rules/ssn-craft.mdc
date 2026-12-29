@@ -1,0 +1,11 @@
+---
+description: "SolidStateNetwork craft rules for native GPU UI hierarchy, plain copy, WCAG accessibility, responsive reflow, and clean Blood code comments."
+globs: ["**/*"]
+alwaysApply: true
+---
+Enforce SolidStateNetwork craft standards during implementation across UI, prose, accessibility, layout, and code comments:
+
+1. **UI & Visual Hierarchy**: Follow `.agents/skills/ssn-design/SKILL.md` (`DESIGN.md` v2 `L1`-`L4` color roles mapped in `packages/strata_core/src/tokens.blood`) and `.agents/skills/ssn-ux/SKILL.md` (`UX.md` v1 4-state view matrix: loading, empty, error, populated). Never invent fake metrics, placeholder testimonials, or decorative gradients detached from product tokens.
+2. **Copy & Documentation**: Write direct, factual, plain English. Avoid marketing superlatives, vague filler phrases, and unverified claims.
+3. **Accessibility & Responsive Reflow**: Enforce visible keyboard focus rings, WCAG 2.1 AA contrast (`4.5:1` body text, `3:1` UI controls), comfortable pointer/touch ergonomics, reduced-motion support (`.agents/skills/ssn-motion/SKILL.md` with `pkg/motion`), and zero overflow on resized desktop viewports (verified via `./ssn ui-verify`).
+4. **Code Comments**: Keep Blood code self-explanatory (`<= 300` lines per file); write `//` and `///` comments only for non-obvious invariants, security bounds, or architectural rationale.

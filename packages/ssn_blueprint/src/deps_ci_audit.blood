@@ -1,0 +1,163 @@
+namespace ssn_blueprint
+
+/// Validates `.blood-version` SHA-256 and GPG fingerprint pins.
+pub fn validate_blood_version(raw: str) -> Vec<str> {
+    let errors: Vec<str> = []
+    let required_64: Vec<str> = [
+        "SHA256_LINUX_X86_64",
+        "SHA256_LINUX_ARM64",
+        "SHA256_MACOS_ARM64",
+        "SHA256_WINDOWS_X86_64",
+        "SHA256_WGPU_LINUX_X86_64",
+        "SHA256_WGPU_LINUX_ARM64",
+        "SHA256_LLVM_WIN_X86_64"
+    ]
+    let lines = ssn_common.split_lines_lf(raw)
+    for req in required_64 {
+        let found = ""
+        for line in lines {
+            let t = std.text.trim(line)
+            if t.starts_with("${req}=") {
+                found = std.text.trim(ssn_common.slice_str(t, req.len() + 1, t.len()))
+                break
+            }
+        }
+        if !is_hex_len(found, 64u64) {
+            errors.push(".blood-version: ${req} must be a 64-hex SHA-256 pin")
+        }
+    }
+    let fpr = ""
+    for line in lines {
+        let t = std.text.trim(line)
+        if t.starts_with("LLVM_APT_GPG_FPR=") {
+            fpr = std.text.trim(ssn_common.slice_str(t, 17, t.len()))
+            break
+        }
+    }
+    if fpr.len() > 0 && !is_hex_len(fpr, 40u64) {
+        errors.push(".blood-version: LLVM_APT_GPG_FPR must be a 40-hex fingerprint")
+    }
+    errors
+}
+
+priv fn validate_action_ref(ref_str: str, wf_rel: str, line_no: u64) -> Option<str> {
+    let r = std.text.trim(ref_str)
+    let hash_pos = std.text.find(r, "#") catch { std.NotFound {} => r.len() }
+    let clean = std.text.trim(ssn_common.slice_str(r, 0, hash_pos))
+    if clean.starts_with("./") || clean.starts_with("docker://") {
+        return .None
+    }
+    let at_pos = std.text.find(clean, "@") catch {
+        std.NotFound {} => return .Some("${wf_rel}:${line_no}: action '${clean}' is not pinned to a 40-hex commit SHA")
+    }
+    let sha = std.text.trim(ssn_common.slice_str(clean, at_pos + 1, clean.len()))
+    if !is_hex_len(sha, 40u64) {
+        return .Some("${wf_rel}:${line_no}: action '${clean}' must use a 40-hex commit SHA")
+    }
+    .None
+}
+
+/// Validates a single GitHub Actions workflow YAML file for SHA pins, persist-credentials, and PR head checkout.
+pub fn validate_workflow_yaml(wf_rel: str, raw: str) -> Vec<str> {
+    let errors: Vec<str> = []
+    let lines = ssn_common.split_lines_lf(raw)
+    let uses_prt = false
+    let in_checkout = false
+    let checkout_has_persist_false = false
+    let checkout_line: u64 = 0
+    let li: u64 = 0
+    while li < lines.len() {
+        let line = lines[li]
+        let t = std.text.trim(line)
+        let line_no = li + 1
+        if t.starts_with("#") {
+            li = li + 1
+            continue
+        }
+        if t.contains("pull_request_target") {
+            uses_prt = true
+        }
+        if uses_prt && (t.contains("github.event.pull_request.head.sha") || t.contains("github.event.pull_request.head.ref")) {
+            errors.push("${wf_rel}:${line_no}: untrusted PR head checkout under pull_request_target")
+        }
+        let is_uses = t.starts_with("uses:") || t.starts_with("- uses:")
+        if is_uses {
+            if in_checkout && !checkout_has_persist_false {
+                errors.push("${wf_rel}:${checkout_line}: actions/checkout must set persist-credentials: false")
+            }
+            let colon = std.text.find(t, "uses:") catch { std.NotFound {} => 0 }
+            let action = std.text.trim(ssn_common.slice_str(t, colon + 5, t.len()))
+            if validate_action_ref(action, wf_rel, line_no) is .Some(err) {
+                errors.push(err)
+            }
+            in_checkout = action.starts_with("actions/checkout@")
+            checkout_has_persist_false = false
+            checkout_line = line_no
+        } else if in_checkout && t.starts_with("- ") {
+            if !checkout_has_persist_false {
+                errors.push("${wf_rel}:${checkout_line}: actions/checkout must set persist-credentials: false")
+            }
+            in_checkout = false
+        } else if in_checkout && t.starts_with("persist-credentials:") {
+            let val = std.text.trim(ssn_common.slice_str(t, 20, t.len()))
+            if val == "false" {
+                checkout_has_persist_false = true
+            }
+        }
+        li = li + 1
+    }
+    if in_checkout && !checkout_has_persist_false {
+        errors.push("${wf_rel}:${checkout_line}: actions/checkout must set persist-credentials: false")
+    }
+    errors
+}
+
+/// Runs `audit-deps-ci` across `.blood-version`, `workspace.blood`, `package.lock`, and `.github/workflows/*.yml`.
+pub fn run_audit_deps_ci(root: str, strict: bool) -> CheckReport needs { std.sys.Fs } {
+    let errors: Vec<str> = []
+    let warnings: Vec<str> = []
+    let bv_path = ssn_common.join_path(root, ".blood-version")
+    match ssn_common.read_text_safe(bv_path) {
+        .Some(t) => {
+            for e in validate_blood_version(t) { errors.push(e.clone()) }
+        }
+        .None => errors.push("missing or empty .blood-version"),
+    }
+    let ws_path = ssn_common.join_path(root, "workspace.blood")
+    match ssn_common.read_text_safe(ws_path) {
+        .Some(t) => {
+            let tc = parse_workspace_toolchain(t)
+            if tc != "0.0.26" {
+                errors.push("workspace.blood toolchain must be \"0.0.26\", found \"${tc}\"")
+            }
+        }
+        .None => errors.push("missing or empty workspace.blood"),
+    }
+    let lock_path = ssn_common.join_path(root, "package.lock")
+    if ssn_common.read_text_safe(lock_path) is .None {
+        errors.push("missing or empty package.lock")
+    }
+    let wf_dir = ssn_common.join_path(root, ".github/workflows")
+    let entries = std.sys.Fs.list(wf_dir) catch {
+        std.sys.IoError { .. } => {
+            errors.push("missing .github/workflows directory")
+            return CheckReport { ok: false, errors, warnings }
+        }
+    }
+    let wf_count: u64 = 0
+    for entry in entries {
+        if entry.name.ends_with(".yml") || entry.name.ends_with(".yaml") {
+            let rel = ".github/workflows/${entry.name}"
+            let full = ssn_common.join_path(root, rel)
+            if ssn_common.read_text_safe(full) is .Some(raw) {
+                wf_count = wf_count + 1
+                for e in validate_workflow_yaml(rel, raw) { errors.push(e.clone()) }
+            }
+        }
+    }
+    if wf_count == 0u64 {
+        errors.push("no workflow YAML files found under .github/workflows")
+    }
+    let ok = errors.is_empty() && (!strict || warnings.is_empty())
+    CheckReport { ok, errors, warnings }
+}

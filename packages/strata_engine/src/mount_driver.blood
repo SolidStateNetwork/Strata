@@ -1,0 +1,237 @@
+namespace strata_engine
+
+priv const MOUNT_OK: i32 = 0
+priv const PF_HAS_DEVICE: u8 = 1u8
+priv const PF_RW_ACCESS: u8 = 2u8
+priv const PF_HAS_HELPER: u8 = 4u8
+priv const PF_HAS_LIBRARY: u8 = 8u8
+
+/// Preflight probe result for the platform virtual filesystem driver.
+@derive(std.Eq, std.Show)
+pub struct MountPreflight {
+    pub available: bool,
+    pub has_device: bool,
+    pub rw_access: bool,
+    pub has_helper: bool,
+    pub has_library: bool,
+    pub suggested_drive: Option<str>,
+    pub detail: str,
+}
+
+/// Active virtual filesystem mount entry.
+@derive(std.Eq, std.Show)
+pub struct ActiveMount {
+    pub remote_id: str,
+    pub mount_point: str,
+    pub backend_kind: str,
+    pub mounted_at_unix: i64,
+}
+
+/// Service contract for platform FUSE3 (Linux), WinFsp (Windows), and test mount drivers.
+pub service MountDriver {
+    fn preflight() -> MountPreflight;
+    fn mount(remote_id: str, mount_point: str, now_unix: i64) fails { EngineError };
+    fn unmount(mount_point: str) fails { EngineError };
+    fn active_mounts() -> Vec<ActiveMount>;
+}
+
+/// Foreign C ABI bridge to `c/fuse3_linux.c` and `c/winfsp_win.c`.
+pub extern service OsMountFfi {
+    fn preflight(mut out_flags: u8, mut out_msg: [u8], mut out_len: u64) -> i32 = "strata_mount_preflight"
+    fn mount(remote_id: [u8], mount_point: [u8], mut out_err: [u8], mut out_err_len: u64) -> i32 = "strata_mount_mount"
+    fn unmount(mount_point: [u8]) -> i32 = "strata_mount_unmount"
+    fn free_drive(mut out_buf: [u8], mut out_len: u64) -> i32 = "strata_mount_free_drive"
+}
+
+priv fn is_supported_mount_os() -> bool {
+    match std.os.target() {
+        .Linux | .Windows => true,
+        _ => false,
+    }
+}
+
+priv fn slice_to_str(buf: [u8], n: u64) -> str {
+    let clamped: u64 = if n <= buf.len { n } else { buf.len }
+    std.text.from_utf8_lossy(buf[0u64..clamped])
+}
+
+/// Live OS mount driver delegating to `c/fuse3_linux.c` or `c/winfsp_win.c`.
+pub layer MountDriver.OsLive: MountDriver needs { OsMountFfi } {
+    fn preflight() -> MountPreflight {
+        if !is_supported_mount_os() {
+            return MountPreflight {
+                available: false,
+                has_device: false,
+                rw_access: false,
+                has_helper: false,
+                has_library: false,
+                suggested_drive: .None,
+                detail: "mount driver unsupported on this OS target",
+            }
+        }
+        let flags: u8 = 0u8
+        let msg_buf: [u8; 256] = [0u8; 256]
+        let msg_len: u64 = 0u64
+        let rc: i32 = OsMountFfi.preflight(mut flags, mut msg_buf, mut msg_len)
+        let detail: str = slice_to_str(msg_buf, msg_len)
+        let drive_buf: [u8; 8] = [0u8; 8]
+        let drive_len: u64 = 0u64
+        let drive_rc: i32 = OsMountFfi.free_drive(mut drive_buf, mut drive_len)
+        let suggested: Option<str> = if drive_rc == MOUNT_OK && drive_len > 0u64 {
+            .Some(slice_to_str(drive_buf, drive_len))
+        } else {
+            .None
+        }
+        MountPreflight {
+            available: rc == MOUNT_OK,
+            has_device: (flags & PF_HAS_DEVICE) != 0u8,
+            rw_access: (flags & PF_RW_ACCESS) != 0u8,
+            has_helper: (flags & PF_HAS_HELPER) != 0u8,
+            has_library: (flags & PF_HAS_LIBRARY) != 0u8,
+            suggested_drive: suggested,
+            detail,
+        }
+    }
+
+    fn mount(remote_id: str, mount_point: str, _now_unix: i64) fails { EngineError } {
+        if !is_supported_mount_os() {
+            fail EngineError.Mount { detail: "mount driver unsupported on this OS target" }
+        }
+        let rb: [u8] = remote_id
+        let mb: [u8] = mount_point
+        let err_buf: [u8; 256] = [0u8; 256]
+        let err_len: u64 = 0u64
+        let rc: i32 = OsMountFfi.mount(rb, mb, mut err_buf, mut err_len)
+        if rc != MOUNT_OK {
+            fail EngineError.Mount { detail: slice_to_str(err_buf, err_len) }
+        }
+    }
+
+    fn unmount(mount_point: str) fails { EngineError } {
+        if !is_supported_mount_os() {
+            fail EngineError.Mount { detail: "mount driver unsupported on this OS target" }
+        }
+        let mb: [u8] = mount_point
+        let rc: i32 = OsMountFfi.unmount(mb)
+        if rc != MOUNT_OK {
+            fail EngineError.Mount { detail: "unmount returned status ${rc}" }
+        }
+    }
+
+    fn active_mounts() -> Vec<ActiveMount> {
+        []
+    }
+}
+
+/// Mutable state for the deterministic in-memory mount simulation layer.
+priv struct MemMountState {
+    available: bool,
+    mounts: Vec<ActiveMount>,
+}
+
+/// Shareable handle backing `MountDriver.Memory`.
+pub struct MemMountStore {
+    priv inner: std.sync.Shared<std.sync.Mutex<MemMountState>>,
+}
+
+/// Creates a new simulated mount store.
+pub fn MemMountStore.new(available: bool) -> MemMountStore {
+    let state: MemMountState = MemMountState { available, mounts: [] }
+    MemMountStore { inner: std.sync.Shared.new_mutex<MemMountState>(move state) }
+}
+
+/// Releases the shared mutex backing `MemMountStore`.
+pub fn MemMountStore.close(move s: MemMountStore) {
+    std.sync.Shared.release_mutex<MemMountState>(move s.inner)
+}
+
+/// Deterministic in-memory `MountDriver` implementation for offline tests.
+pub layer MountDriver.Memory(store: MemMountStore): MountDriver {
+    fn preflight() -> MountPreflight {
+        let avail: bool = std.sync.Shared.with_mutex<MemMountState, bool>(
+            store.inner,
+            |mut st: MemMountState| -> bool { st.available },
+        )
+        MountPreflight {
+            available: avail,
+            has_device: avail,
+            rw_access: avail,
+            has_helper: avail,
+            has_library: avail,
+            suggested_drive: if avail { .Some("Z:") } else { .None },
+            detail: if avail { "memory mount driver ready" } else { "memory mount driver disabled" },
+        }
+    }
+
+    fn mount(remote_id: str, mount_point: str, now_unix: i64) fails { EngineError } {
+        if remote_id.len == 0u64 || mount_point.len == 0u64 {
+            fail EngineError.Mount { detail: "remote_id and mount_point must be non-empty" }
+        }
+        let err_msg: Option<str> = std.sync.Shared.with_mutex<MemMountState, Option<str>>(
+            store.inner,
+            |mut st: MemMountState| -> Option<str> {
+                if !st.available {
+                    return .Some("memory mount driver unavailable")
+                }
+                let i: u64 = 0u64
+                while i < st.mounts.len() {
+                    if st.mounts[i].mount_point == mount_point {
+                        return .Some("mount point already active: ${mount_point}")
+                    }
+                    i += 1u64
+                }
+                st.mounts.push(ActiveMount {
+                    remote_id: remote_id.clone(),
+                    mount_point: mount_point.clone(),
+                    backend_kind: "memory",
+                    mounted_at_unix: now_unix,
+                })
+                .None
+            },
+        )
+        match err_msg {
+            .Some(msg) => fail EngineError.Mount { detail: msg },
+            .None => (),
+        }
+    }
+
+    fn unmount(mount_point: str) fails { EngineError } {
+        let found: bool = std.sync.Shared.with_mutex<MemMountState, bool>(
+            store.inner,
+            |mut st: MemMountState| -> bool {
+                let kept: Vec<ActiveMount> = []
+                let removed: bool = false
+                let i: u64 = 0u64
+                while i < st.mounts.len() {
+                    let item: ActiveMount = st.mounts[i].clone()
+                    if item.mount_point == mount_point {
+                        removed = true
+                    } else {
+                        kept.push(item)
+                    }
+                    i += 1u64
+                }
+                st.mounts = move kept
+                removed
+            },
+        )
+        if !found {
+            fail EngineError.NotFound { detail: "mount point not active: ${mount_point}" }
+        }
+    }
+
+    fn active_mounts() -> Vec<ActiveMount> {
+        std.sync.Shared.with_mutex<MemMountState, Vec<ActiveMount>>(
+            store.inner,
+            |mut st: MemMountState| -> Vec<ActiveMount> {
+                let out: Vec<ActiveMount> = []
+                let i: u64 = 0u64
+                while i < st.mounts.len() {
+                    out.push(st.mounts[i].clone())
+                    i += 1u64
+                }
+                out
+            },
+        )
+    }
+}

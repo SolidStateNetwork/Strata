@@ -1,0 +1,13 @@
+Package {
+    name: "ssn_memory_mcp"
+    version: "0.1.0"
+    src: "src"
+    entry: "ssn_memory_mcp.main"
+    caps: [.Fs, .Env, .Clock, .Stdio, .Db]
+    deps: [
+        Dep { name: "ssn_common", caps: [.Fs, .Env, .Clock] }
+        Dep { name: "mcp", source: .Blood }
+        Dep { name: "mcp.stdio", source: .Blood, caps: [.Stdio] }
+        Dep { name: "bsqlite", source: .Blood, caps: [.Clock, .Fs, .Stdio] }
+    ]
+}

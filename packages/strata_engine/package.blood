@@ -1,0 +1,36 @@
+Package {
+    name: "strata_engine"
+    version: "0.1.0"
+    src: "src"
+    caps: [.Fs, .Net, .Process, .Env, .Stdio, .Clock, .Random, .Db, .Scheduler]
+    deps: [
+        Dep { name: "strata_core", caps: [] }
+        Dep { name: "strata_vault", caps: [.Fs, .Env], allow_ffi: true }
+        Dep { name: "strata_providers", caps: [.Fs, .Net, .Process, .Clock, .Random, .Scheduler, .Env] }
+        Dep { name: "bsqlite", source: .Blood, caps: [.Clock, .Fs, .Stdio] }
+        Dep { name: "walk", source: .Blood, caps: [.Env, .Fs], allow_ffi: true }
+        Dep { name: "schedule", source: .Blood, caps: [.Clock] }
+        Dep { name: "watch", source: .Blood, caps: [.Clock, .Env, .Fs], allow_ffi: true }
+    ]
+    ffi: .Some { value: Ffi {
+        symbols: [
+            "strata_mount_preflight",
+            "strata_mount_mount",
+            "strata_mount_unmount",
+            "strata_mount_free_drive"
+        ]
+        common: Link { include_dirs: ["c"] }
+        linux: Link {
+            c_sources: ["c/fuse3_linux.c"]
+            include_dirs: ["c"]
+            c_flags: ["-std=c23", "-Wall", "-Wextra", "-Werror"]
+            libs: ["optional=dl"]
+        }
+        windows: Link {
+            c_sources: ["c/winfsp_win.c"]
+            include_dirs: ["c"]
+            c_flags: ["-std=c23", "-DWIN32_LEAN_AND_MEAN", "-DNOMINMAX", "-DUNICODE", "-D_UNICODE"]
+            libs: ["kernel32"]
+        }
+    } }
+}

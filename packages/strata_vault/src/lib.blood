@@ -1,0 +1,19 @@
+namespace strata_vault
+
+/// Returns the vault backend identifier for legacy workspace smoke checks.
+pub fn vault_backend() -> str {
+    "stub:${strata_core.core_version()}"
+}
+
+/// Returns the pure-Blood vault engine version.
+pub fn vault_version() -> str {
+    strata_core.core_version()
+}
+
+/// OS keyring namespace used across Linux libsecret and Windows Credential Manager.
+pub const KEYRING_NAMESPACE: str = "network.solidstate.strata"
+
+test "strata_vault smoke" {
+    assert vault_backend() == "stub:0.1.0"
+    assert vault_version() == "0.1.0"
+}

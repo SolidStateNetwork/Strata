@@ -1,0 +1,190 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  blood-linux:
+    name: blood-linux
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Zero-Legacy-Language check
+        run: |
+          hits="$(find . -path './.git' -prune -o -path './.blood-bin' -prune -o -type f \( \
+            -name '*.py' -o -name '*.go' -o -name '*.rs' -o -name '*.js' -o -name '*.mjs' -o \
+            -name '*.cjs' -o -name '*.ts' -o -name '*.tsx' -o -name 'Cargo.toml' -o \
+            -name 'package.json' -o -name 'pyproject.toml' -o -name 'go.mod' \
+          \) -print)"
+          if [ -n "$hits" ]; then
+            echo "Forbidden legacy-language files detected:" >&2
+            echo "$hits" >&2
+            exit 1
+          fi
+
+      - name: Install LLVM 23 and Linux desktop/FUSE3/keyring dependencies
+        run: |
+          set -euo pipefail
+          sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list
+          sudo apt-get update -o Acquire::Retries=3
+          sudo apt-get install -y --no-install-recommends \
+            ca-certificates curl gnupg lsb-release unzip \
+            libwayland-dev libfreetype-dev libharfbuzz-dev libfontconfig-dev \
+            libxkbcommon-dev libxcb1-dev libxcb-randr0-dev libdbus-1-dev \
+            mesa-vulkan-drivers libvulkan1 libfuse3-dev fuse3 libsecret-1-dev fonts-dejavu-core
+          TMP_KEY="$(mktemp)"
+          curl -fsSL https://apt.llvm.org/llvm-snapshot.gpg.key -o "$TMP_KEY"
+          FPR="$(gpg --show-keys --with-colons "$TMP_KEY" | awk -F: '/^fpr:/{print $10; exit}')"
+          if [ "$FPR" != "6084F3CF814B57C1CF12EFD515CF4D18AF4F7421" ]; then
+            echo "Unexpected apt.llvm.org GPG fingerprint: $FPR" >&2
+            exit 1
+          fi
+          sudo gpg --dearmor --yes -o /usr/share/keyrings/llvm-archive-keyring.gpg "$TMP_KEY"
+          rm -f "$TMP_KEY"
+          echo "deb [signed-by=/usr/share/keyrings/llvm-archive-keyring.gpg] https://apt.llvm.org/noble/ llvm-toolchain-noble-23 main" \
+            | sudo tee /etc/apt/sources.list.d/llvm-23.list >/dev/null
+          sudo apt-get update -o Acquire::Retries=3
+          sudo apt-get install -y --no-install-recommends clang-23 libllvm23 lld-23
+
+      - name: Cache Blood 0.0.26, wgpu-native v29.0.1.1, and package cache
+        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
+        with:
+          path: |
+            ~/.local/blood/0.0.26
+            ~/.local/wgpu-native/v29.0.1.1
+            ~/.cache/blood/v1/pkgs
+          key: blood-linux-0.0.26-wgpu-v29.0.1.1-${{ hashFiles('.blood-version', 'package.lock') }}
+          restore-keys: |
+            blood-linux-0.0.26-wgpu-v29.0.1.1-
+
+      - name: Bootstrap Blood toolchain and build workspace binaries
+        run: ./ssn bootstrap
+
+      - name: Ensure wgpu-native v29.0.1.1 is installed under /usr/local
+        run: |
+          set -euo pipefail
+          if [ ! -f /usr/local/lib/libwgpu_native.so ] || [ ! -f /usr/local/include/webgpu/webgpu.h ]; then
+            WGPU_BASE="$HOME/.local/wgpu-native/v29.0.1.1"
+            WGPU_INC="$(find "$WGPU_BASE" -maxdepth 3 -type d -name webgpu | head -n 1)"
+            WGPU_LIB="$(find "$WGPU_BASE" -maxdepth 3 -type f -name libwgpu_native.so -exec dirname {} \; | head -n 1)"
+            sudo mkdir -p /usr/local/include /usr/local/lib
+            sudo rm -rf /usr/local/include/webgpu
+            sudo cp -a "$WGPU_INC" /usr/local/include/webgpu
+            sudo cp -a "$WGPU_LIB"/libwgpu_native.* /usr/local/lib/
+            sudo ldconfig
+          fi
+
+      - name: Run full Pure Blood verification gates
+        run: |
+          set -euo pipefail
+          ./ssn verify-all
+          ./ssn ui-verify
+          ./ssn manager --verify
+          ./ssn init && ./ssn doctor && ./ssn verify && ./ssn clean
+
+  blood-windows:
+    name: blood-windows
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - name: Enforce LF line endings on Windows checkout
+        shell: pwsh
+        run: |
+          git config --global core.autocrlf false
+          git config --global core.eol lf
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Cache LLVM 21.1.8 and Blood 0.0.26
+        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
+        with:
+          path: |
+            C:\blood-ci-tools\llvm-21.1.8
+            ${{ env.LOCALAPPDATA }}\Programs\Blood\0.0.26
+          key: blood-windows-0.0.26-llvm-21.1.8-${{ hashFiles('.blood-version', 'package.lock') }}
+          restore-keys: |
+            blood-windows-0.0.26-llvm-21.1.8-
+
+      - name: Provision SHA-256-verified LLVM 21.1.8 and MSVC dev environment
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $vsPath = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          if (-not $vsPath) { throw 'Visual Studio C++ tools not found.' }
+          Import-Module (Join-Path $vsPath 'Common7\Tools\Microsoft.VisualStudio.DevShell.dll')
+          Enter-VsDevShell -VsInstallPath $vsPath -SkipAutomaticLocation -DevCmdArguments '-arch=amd64 -host_arch=amd64' | Out-Null
+          foreach ($name in @('PATH', 'INCLUDE', 'LIB', 'LIBPATH', 'WindowsSdkDir', 'WindowsSDKVersion', 'VCToolsInstallDir')) {
+            $val = [Environment]::GetEnvironmentVariable($name)
+            if ($val) {
+              Add-Content -Path $env:GITHUB_ENV -Value "$name=$val"
+            }
+          }
+
+          $llvmRoot = 'C:\blood-ci-tools\llvm-21.1.8'
+          $llvmBin = Join-Path $llvmRoot 'bin'
+          if (-not (Test-Path (Join-Path $llvmBin 'clang.exe'))) {
+            New-Item -ItemType Directory -Force -Path $llvmRoot | Out-Null
+            $archive = Join-Path $env:TEMP 'clang+llvm-21.1.8-x86_64-pc-windows-msvc.tar.xz'
+            $url = 'https://github.com/llvm/llvm-project/releases/download/llvmorg-21.1.8/clang+llvm-21.1.8-x86_64-pc-windows-msvc.tar.xz'
+            Invoke-WebRequest -Uri $url -OutFile $archive
+            $expected = '749d22f565fcd5718dbed06512572d0e5353b502c03fe1f7f17ee8b8aca21a47'
+            $actual = (Get-FileHash -Path $archive -Algorithm SHA256).Hash.ToLowerInvariant()
+            if ($actual -ne $expected) {
+              throw "LLVM SHA-256 mismatch: expected $expected, got $actual"
+            }
+            tar -xJf $archive --strip-components=1 -C $llvmRoot
+            Remove-Item -Force $archive
+          }
+          Add-Content -Path $env:GITHUB_PATH -Value $llvmBin
+          $llvmDll = Join-Path $llvmBin 'LLVM-C.dll'
+          $libLlvm = Join-Path $llvmRoot 'lib\LLVM-C.lib'
+          Add-Content -Path $env:GITHUB_ENV -Value "BLOOD_LLVM_DLL=$llvmDll"
+          Add-Content -Path $env:GITHUB_ENV -Value "BLOOD_LIBLLVM=$libLlvm"
+          Add-Content -Path $env:GITHUB_ENV -Value 'BLOOD_WIN_DIRECT_LLD=1'
+          Add-Content -Path $env:GITHUB_ENV -Value 'BLOOD_CPU=generic'
+
+      - name: Bootstrap Blood toolchain and build workspace binaries
+        shell: pwsh
+        run: pwsh -NoProfile -File scripts/bootstrap-blood.ps1
+
+      - name: Run Windows Pure Blood verification gates
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          function Invoke-Gate([string]$Exe, [string[]]$ArgsList) {
+            & $Exe @ArgsList
+            if ($LASTEXITCODE -ne 0) { throw "Gate failed with exit code ${LASTEXITCODE}: $Exe $($ArgsList -join ' ')" }
+          }
+          $bloodExe = Join-Path $env:LOCALAPPDATA 'Programs\Blood\0.0.26\bin\blood.exe'
+          if (-not (Test-Path $bloodExe)) {
+            $found = Get-ChildItem -Path (Join-Path $env:LOCALAPPDATA 'Programs\Blood\0.0.26') -Recurse -Filter 'blood.exe' | Select-Object -First 1
+            if (-not $found) { throw 'blood.exe not found after bootstrap.' }
+            $bloodExe = $found.FullName
+          }
+          Invoke-Gate $bloodExe @('check', '--all-errors')
+          Invoke-Gate $bloodExe @('lint')
+          Invoke-Gate $bloodExe @('test', '--all-reaching')
+          Invoke-Gate '.\.blood-bin\ssn-blueprint.exe' @('verify')
+          Invoke-Gate '.\.blood-bin\ssn-blueprint.exe' @('seam-audit', '--strict')
+          Invoke-Gate '.\.blood-bin\ssn-blueprint.exe' @('eval-routing')
+          Invoke-Gate '.\.blood-bin\ssn-blueprint.exe' @('audit-deps-ci', '--strict')
+          Invoke-Gate '.\.blood-bin\ssn-blueprint.exe' @('manager', '--verify')
+          Invoke-Gate '.\.blood-bin\ssn-ui-audit.exe' @('verify')

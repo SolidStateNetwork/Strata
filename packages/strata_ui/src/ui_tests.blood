@@ -1,0 +1,136 @@
+namespace strata_ui
+
+test "strata_ui smoke" {
+    assert app_title() == "Strata 0.1.0"
+}
+
+test "routes, theme, mode, selective sync, pin undo, and pause transitions" {
+    let s = seed_state()
+    assert s.route == strata_core.AppRoute.Explorer
+    assert s.theme == strata_core.ThemePolarity.Dark
+
+    update_app(mut s, Msg.Navigate { route: strata_core.AppRoute.Activity })
+    assert s.route == strata_core.AppRoute.Activity
+    update_app(mut s, Msg.SetActivityTab { tab: ActivityTab.Conflicts })
+    assert s.activity_tab == ActivityTab.Conflicts
+
+    update_app(mut s, Msg.ToggleTheme)
+    assert s.theme == strata_core.ThemePolarity.Light
+    update_app(mut s, Msg.ToggleMotion)
+    assert s.motion == strata_core.MotionPref.Reduced
+
+    update_app(mut s, Msg.SetStorageMode { mode: strata_core.StorageMode.Mirror })
+    assert active_remote(s).storage_mode == strata_core.StorageMode.Mirror
+    update_app(mut s, Msg.ToggleSelectiveSync)
+    assert !s.selective_sync
+    update_app(mut s, Msg.TogglePauseTransfers)
+    assert s.transfers_paused
+
+    // Pin Offline toggle + Undo toast
+    let before_pin = s.nodes[4u64].pinned_offline
+    let pin_path = s.nodes[4u64].rel_path.clone()
+    update_app(mut s, Msg.TogglePin { rel_path: pin_path })
+    assert s.nodes[4u64].pinned_offline != before_pin
+    assert s.toast_msg is .Some
+    update_app(mut s, Msg.UndoLastPin)
+    assert s.nodes[4u64].pinned_offline == before_pin
+    assert s.toast_msg is .None
+}
+
+test "conflict resolution removes item and updates telemetry" {
+    let s = seed_state()
+    assert s.conflicts.len() == 1u64
+    let cid = s.conflicts[0u64].id.clone()
+    update_app(mut s, Msg.OpenOverlay { overlay: ActiveOverlay.ConflictModal })
+    assert s.overlay == ActiveOverlay.ConflictModal
+    update_app(mut s, Msg.ResolveConflict { id: cid, resolution: strata_core.ConflictResolution.KeepBoth })
+    assert s.conflicts.len() == 0u64
+    assert s.telemetry.pending_conflicts == 0u32
+    assert s.overlay == ActiveOverlay.None
+}
+
+test "onboarding immediately wipes passphrase and salt on submit and cancel" {
+    let s = seed_state()
+    update_app(mut s, Msg.Navigate { route: strata_core.AppRoute.Onboarding })
+    update_app(mut s, Msg.SetOnboardPassphrase { value: "correct-horse-battery-staple" })
+    update_app(mut s, Msg.SetOnboardSalt { value: "ephemeral-salt-01" })
+    assert std.text.len(s.onboard_passphrase) > 0u64
+    update_app(mut s, Msg.CancelOnboarding)
+    assert std.text.len(s.onboard_passphrase) == 0u64
+    assert std.text.len(s.onboard_salt) == 0u64
+    assert s.onboard_wipe_count == 1u32
+
+    update_app(mut s, Msg.Navigate { route: strata_core.AppRoute.Onboarding })
+    update_app(mut s, Msg.SetOnboardPassphrase { value: "second-ephemeral-secret" })
+    update_app(mut s, Msg.SetOnboardSalt { value: "salt-02" })
+    update_app(mut s, Msg.SubmitOnboarding)
+    assert std.text.len(s.onboard_passphrase) == 0u64
+    assert std.text.len(s.onboard_salt) == 0u64
+    assert s.onboard_wipe_count == 2u32
+    assert s.route == strata_core.AppRoute.Explorer
+    assert s.remotes.len() == 4u64
+}
+
+test "settings dirty guard save and discard" {
+    let s = seed_state()
+    assert !s.is_dirty
+    update_app(mut s, Msg.SetCacheLimitGib { gib: 50u32 })
+    assert s.is_dirty
+    update_app(mut s, Msg.DiscardSettings)
+    assert !s.is_dirty
+    assert s.draft_cache_limit_gib == 25u32
+    update_app(mut s, Msg.SetCacheLimitGib { gib: 100u32 })
+    update_app(mut s, Msg.SaveSettings)
+    assert !s.is_dirty
+    assert s.cache_limit_gib == 100u32
+}
+
+test "WCAG 2.1 AA contrast passes for both obsidian dark and paper light palettes" {
+    assert check_palette_wcag(strata_core.Palette.dark())
+    assert check_palette_wcag(strata_core.Palette.light())
+}
+
+test "responsive breakpoints collapse Inspector below 1180px and Sidebar below 1024px" {
+    let s = state_for_target("explorer-dark")
+    assert layout_mode_for_width(1320.0) == LayoutMode.ThreeCol
+    assert layout_mode_for_width(1024.0) == LayoutMode.TwoCol
+    assert layout_mode_for_width(900.0) == LayoutMode.SingleCol
+    assert inspector_inline_open(s, 1320.0)
+    assert !inspector_inline_open(s, 1024.0)
+    assert sidebar_inline_open(1024.0)
+    assert !sidebar_inline_open(900.0)
+
+    let w_desk = ui.Scene.open<Msg>(512u64, 1320.0, 840.0)
+    let sh_d = ui.Window.headless(ui.tokens.Theme.Dark)
+    let _ = w_desk.step_with(s, mut sh_d, ui.OutlineText {}, draw_app)
+    let ins_d = w_desk.rect_of(ui.key("root").child("shell").child("body").child("inspector_inline"))
+    assert ins_d is .Some
+
+    let w_comp = ui.Scene.open<Msg>(512u64, 1024.0, 680.0)
+    let sh_c = ui.Window.headless(ui.tokens.Theme.Dark)
+    let _ = w_comp.step_with(s, mut sh_c, ui.OutlineText {}, draw_app)
+    let ins_c = w_comp.rect_of(ui.key("root").child("shell").child("body").child("inspector_inline"))
+    assert ins_c is .None
+}
+
+test "headless ui.Scene steps cleanly across all 6 canonical targets with zero audit warnings" {
+    let targets = canonical_targets()
+    let i: u64 = 0u64
+    while i < 6u64 {
+        let s = state_for_target(targets[i])
+        let th = resolve_theme(s.theme)
+        let w = ui.Scene.open<Msg>(512u64, 1320.0, 840.0)
+        let sh = ui.Window.headless(th.kind)
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_app)
+        assert sh.core.fb.quads.len() > 0u64
+        let warns: Vec<ui.AuditWarning> = []
+        let extra: Vec<ui.engine.IconRun> = []
+        let advs: Vec<f32> = []
+        let items: Vec<ui.AuditItem> = []
+        let panes: Vec<ui.AuditPane> = []
+        let cfg = ui.AuditConfig { viewport: ui.Rect.new(0.0, 0.0, 1320.0, 840.0) }
+        ui.audit_frame_panes(sh.core.fb, extra.view_of(), advs.view_of(), items.view_of(), panes.view_of(), [], [], [], [], [], [], cfg, mut warns)
+        assert warns.len() == 0u64
+        i = i + 1u64
+    }
+}

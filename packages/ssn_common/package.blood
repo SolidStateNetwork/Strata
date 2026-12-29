@@ -1,0 +1,7 @@
+Package {
+    name: "ssn_common"
+    version: "0.1.0"
+    src: "src"
+    caps: [.Fs, .Env, .Clock]
+    test_caps: [.Fs, .Env, .Clock]
+}

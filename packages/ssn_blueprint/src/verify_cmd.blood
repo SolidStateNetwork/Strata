@@ -1,0 +1,26 @@
+namespace ssn_blueprint
+
+/// Runs the full `ssn-blueprint verify` gate suite against `root`.
+pub fn run_verify(root: str) -> CheckReport needs { std.sys.Fs } {
+    let errors: Vec<str> = []
+    let warnings: Vec<str> = []
+    let files = ssn_common.walk_files(root)
+
+    for e in check_zero_legacy_files(files) { errors.push(e.clone()) }
+    for e in check_mandatory_files(root) { errors.push(e.clone()) }
+    for e in check_root_license(root) { errors.push(e.clone()) }
+    for e in check_bundled_skills(root) { errors.push(e.clone()) }
+    for e in check_subagents(root) { errors.push(e.clone()) }
+    for e in check_json_configs(root) { errors.push(e.clone()) }
+    for e in check_docs_contracts(root) { errors.push(e.clone()) }
+
+    let ci_rep = run_audit_deps_ci(root, false)
+    for e in ci_rep.errors { errors.push(e.clone()) }
+    for w in ci_rep.warnings { warnings.push(w.clone()) }
+
+    let (scan_errs, scan_warns) = scan_repo_files(root, files)
+    for e in scan_errs { errors.push(e.clone()) }
+    for w in scan_warns { warnings.push(w.clone()) }
+
+    CheckReport { ok: errors.is_empty(), errors, warnings }
+}

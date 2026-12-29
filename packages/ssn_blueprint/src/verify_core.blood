@@ -1,0 +1,182 @@
+namespace ssn_blueprint
+
+priv fn forbidden_exts() -> Vec<str> {
+    [
+        std.text.concat(".", "py"),
+        std.text.concat(".", "go"),
+        std.text.concat(".", "rs"),
+        std.text.concat(".", "js"),
+        std.text.concat(".", "mjs"),
+        std.text.concat(".", "cjs"),
+        std.text.concat(".", "ts"),
+        std.text.concat(".", "tsx")
+    ]
+}
+
+priv fn forbidden_names() -> Vec<str> {
+    [
+        std.text.concat("Cargo", ".toml"),
+        std.text.concat("Cargo", ".lock"),
+        std.text.concat("package", ".json"),
+        std.text.concat("package-lock", ".json"),
+        std.text.concat(".npm", "rc"),
+        std.text.concat("tsconfig", ".json"),
+        std.text.concat("vite.config", ".ts"),
+        std.text.concat("index", ".html"),
+        std.text.concat("skills-lock", ".json"),
+        std.text.concat("verify-governance", ".mjs"),
+        std.text.concat("init-project", ".mjs"),
+        std.text.concat("verify-skills", std.text.concat("-lock", ".mjs"))
+    ]
+}
+
+/// Checks repository file list for zero legacy language or wrapper files.
+pub fn check_zero_legacy_files(files: Vec<str>) -> Vec<str> {
+    let errors: Vec<str> = []
+    let exts = forbidden_exts()
+    let names = forbidden_names()
+    for rel in files {
+        let base = ssn_common.file_basename(rel)
+        let low_base = std.text.ascii_lower_str(base)
+        for ext in exts {
+            if ssn_common.has_ext(rel, ext) {
+                errors.push("legacy language file forbidden: ${rel}")
+                break
+            }
+        }
+        for fname in names {
+            if low_base == std.text.ascii_lower_str(fname) {
+                errors.push("legacy manifest/wrapper forbidden: ${rel}")
+                break
+            }
+        }
+    }
+    errors
+}
+
+/// Verifies every mandatory root, governance, architecture, memory, and asset file exists.
+pub fn check_mandatory_files(root: str) -> Vec<str> needs { std.sys.Fs } {
+    let required: Vec<str> = [
+        "LICENSE", "AGENTS.md", "CLAUDE.md", "GEMINI.md", "README.md",
+        "CONTRIBUTING.md", "SECURITY.md", "DESIGN.md", "UX.md",
+        ".blood-version", "workspace.blood", "blood-lint.json", "package.lock",
+        "ssn", "ssn.ps1", "scripts/bootstrap-blood.sh", "scripts/bootstrap-blood.ps1",
+        ".githooks/pre-commit", ".github/workflows/ci.yml",
+        "opencode.json", ".mcp.json", ".vscode/mcp.json", ".cursor/mcp.json",
+        ".cursor/rules/ssn-governance.mdc", ".cursor/rules/ssn-craft.mdc",
+        ".agents/hooks.json", ".agents/stacks/blood.md",
+        ".agents/rules/blood-multi-os-engine.md", ".agents/rules/blood-gpu-ui-craft.md",
+        ".ai/01-architecture.md", ".ai/02-blackbox-rules.md", ".ai/03-roadmap.md",
+        ".ai/04-decisions.md", ".ai/05-patterns.md", ".ai/06-domain-glossary.md",
+        "architecture/00-product-vision.md", "architecture/01-tech-stack-and-monorepo.md",
+        "architecture/02-rclone-engine-and-vfs-architecture.md",
+        "architecture/03-sync-and-mirror-modes.md",
+        "architecture/04-security-and-zero-knowledge.md",
+        "memory/PROJECT_STATE.md", "memory/MILESTONES.md", "memory/BLACKBOX.md",
+        "playbooks/01-feature-development-sop.md", "playbooks/02-cross-platform-release-sop.md",
+        "assets/manifest.json", "assets/HIGGSFIELD_SHOTLIST.md"
+    ]
+    let errors: Vec<str> = []
+    for rel in required {
+        let p = ssn_common.join_path(root, rel)
+        let ok = std.sys.Fs.exists(p) catch { std.sys.IoError { .. } => false }
+        if !ok {
+            errors.push("missing mandatory file: ${rel}")
+        }
+    }
+    errors
+}
+
+/// Validates root `LICENSE` is GPL-3.0-only (or MIT SolidStateNetwork for standalone test fixtures).
+pub fn check_root_license(root: str) -> Vec<str> needs { std.sys.Fs } {
+    let p = ssn_common.join_path(root, "LICENSE")
+    let raw = match ssn_common.read_text_safe(p) {
+        .Some(t) => t,
+        .None => return ["missing or empty root LICENSE"],
+    }
+    let is_gpl3 = raw.contains("GNU GENERAL PUBLIC LICENSE") && raw.contains("Version 3, 29 June 2007")
+    let is_mit_ssn = raw.contains("MIT License") && raw.contains("SolidStateNetwork")
+    if !is_gpl3 && !is_mit_ssn {
+        return ["root LICENSE must be GPL-3.0 (Version 3, 29 June 2007) or MIT SolidStateNetwork"]
+    }
+    []
+}
+
+/// Validates all 14 bundled MIT skills under `.agents/skills/`.
+pub fn check_bundled_skills(root: str) -> Vec<str> needs { std.sys.Fs } {
+    let expected: Vec<str> = [
+        "ssn-dev", "ssn-ship", "ssn-security", "ssn-design", "ssn-ux",
+        "ssn-motion", "ssn-visual-audit", "ssn-canvas", "ssn-docs",
+        "blood-lang", "strata-blood-multi-os", "strata-vault-security",
+        "strata-devops-manager", "higgsfield-desktop-assets"
+    ]
+    let errors: Vec<str> = []
+    for name in expected {
+        let skill_rel = ".agents/skills/${name}/SKILL.md"
+        let lic_rel = ".agents/skills/${name}/LICENSE"
+        match ssn_common.read_text_safe(ssn_common.join_path(root, skill_rel)) {
+            .None => errors.push("missing skill file: ${skill_rel}"),
+            .Some(raw) => {
+                let fm = ssn_common.parse_frontmatter_strict(raw)
+                for e in fm.errors {
+                    errors.push("${skill_rel}: ${e}")
+                }
+                if ssn_common.fm_get(fm, "name").unwrap_or("") != name {
+                    errors.push("${skill_rel}: frontmatter name must equal '${name}'")
+                }
+                if ssn_common.fm_get(fm, "description").unwrap_or("").len() == 0 {
+                    errors.push("${skill_rel}: missing frontmatter description")
+                }
+                if ssn_common.fm_get(fm, "license").unwrap_or("") != "MIT" {
+                    errors.push("${skill_rel}: frontmatter license must be MIT")
+                }
+            }
+        }
+        match ssn_common.read_text_safe(ssn_common.join_path(root, lic_rel)) {
+            .None => errors.push("missing skill MIT LICENSE: ${lic_rel}"),
+            .Some(lraw) => {
+                if !lraw.contains("MIT License") || !lraw.contains("SolidStateNetwork") {
+                    errors.push("${lic_rel}: must contain MIT License and SolidStateNetwork")
+                }
+            }
+        }
+    }
+    errors
+}
+
+/// Validates all 11 subagents under `.agents/agents/ssn-*.md`.
+pub fn check_subagents(root: str) -> Vec<str> needs { std.sys.Fs } {
+    let expected: Vec<str> = [
+        "ssn-explorer", "ssn-architect", "ssn-planner", "ssn-tdd-guide",
+        "ssn-build-fixer", "ssn-code-reviewer", "ssn-security-reviewer",
+        "ssn-spec-miner", "ssn-product-skeptic", "ssn-finding-verifier",
+        "ssn-finding-reporter"
+    ]
+    let errors: Vec<str> = []
+    for name in expected {
+        let rel = ".agents/agents/${name}.md"
+        match ssn_common.read_text_safe(ssn_common.join_path(root, rel)) {
+            .None => errors.push("missing subagent file: ${rel}"),
+            .Some(raw) => {
+                let fm = ssn_common.parse_frontmatter_strict(raw)
+                for e in fm.errors {
+                    errors.push("${rel}: ${e}")
+                }
+                if ssn_common.fm_get(fm, "name").unwrap_or("") != name {
+                    errors.push("${rel}: frontmatter name must equal '${name}'")
+                }
+                if ssn_common.fm_get(fm, "description").unwrap_or("").len() == 0 {
+                    errors.push("${rel}: missing description")
+                }
+                let tier = ssn_common.fm_get(fm, "tier").unwrap_or("")
+                if tier != "fast" && tier != "balanced" && tier != "deep" {
+                    errors.push("${rel}: tier must be fast, balanced, or deep (got '${tier}')")
+                }
+                if ssn_common.fm_get(fm, "tools").unwrap_or("").len() == 0 {
+                    errors.push("${rel}: missing tools")
+                }
+            }
+        }
+    }
+    errors
+}

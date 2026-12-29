@@ -1,0 +1,198 @@
+namespace strata_engine
+
+/// Summary counters returned after executing a reconciliation pass.
+@derive(std.Eq, std.Show, Copy)
+pub struct SyncOutcome {
+    pub uploaded: u64,
+    pub downloaded: u64,
+    pub archived_local: u64,
+    pub archived_remote: u64,
+    pub deleted_local: u64,
+    pub deleted_remote: u64,
+    pub conflicts: u64,
+    pub skipped_ignored: u64,
+}
+
+priv struct RemoteMetaEntry {
+    logical_path: str,
+    remote_path: str,
+    raw_size: u64,
+    meta: strata_core.FileMeta,
+}
+
+priv fn find_local_meta(items: [strata_core.FileMeta], path: str) -> Option<strata_core.FileMeta> {
+    let i: u64 = 0u64
+    while i < items.len {
+        if items[i].path == path { return .Some(items[i].clone()) }
+        i += 1u64
+    }
+    .None
+}
+
+priv fn find_remote_meta(items: [RemoteMetaEntry], path: str) -> Option<RemoteMetaEntry> {
+    let i: u64 = 0u64
+    while i < items.len {
+        if items[i].logical_path == path { return .Some(items[i].clone()) }
+        i += 1u64
+    }
+    .None
+}
+
+priv fn add_unique_path(mut list: Vec<str>, path: str) {
+    let i: u64 = 0u64
+    while i < list.len() {
+        if list[i] == path { return }
+        i += 1u64
+    }
+    list.push(path.clone())
+}
+
+priv fn read_remote_plain(
+    rpath: str,
+    size_bytes: u64,
+    vault: Option<VaultSession>,
+) -> Vec<u8> needs { strata_providers.CloudBackend, strata_vault.VaultCrypto } fails { EngineError } {
+    if size_bytes == 0u64 && vault is .None { return [] }
+    let end_inc: u64 = if size_bytes > 0u64 { size_bytes - 1u64 } else { 0u64 }
+    let raw: Vec<u8> = try {
+        strata_providers.CloudBackend.read_range(rpath, strata_providers.ByteRange { start: 0u64, end_inclusive: end_inc })?
+    } catch { _ => fail EngineError.Provider { detail: "read_range failed: ${rpath}" } }
+    open_if_vault(raw.view_of(), vault)?
+}
+
+priv fn os_tag() -> str {
+    match std.os.target() {
+        .Windows => "win",
+        .Linux => "linux",
+        _ => "os",
+    }
+}
+
+/// Reconciles `local_root` against `CloudBackend` using `strata_core.plan_reconcile`,
+/// optional zero-knowledge `SVLT1` encryption, `.strataignore` filtering, and `.strata-archive`.
+pub fn reconcile_remote(
+    mut db: StateDb,
+    remote: strata_core.RemoteConfig,
+    local_root: str,
+    ignore_patterns: [str],
+    vault: Option<VaultSession>,
+    now_unix: i64,
+) -> SyncOutcome needs { strata_providers.CloudBackend, strata_vault.VaultCrypto, std.sys.Fs } fails { EngineError } {
+    let locals: Vec<strata_core.FileMeta> = scan_local_files(local_root, ignore_patterns)?
+    let remote_objs: Vec<strata_providers.RemoteObject> = try {
+        strata_providers.CloudBackend.list_objects("")?
+    } catch { _ => fail EngineError.Provider { detail: "list_objects failed" } }
+    let remotes: Vec<RemoteMetaEntry> = []
+    let skipped: u64 = 0u64
+    let r_i: u64 = 0u64
+    while r_i < remote_objs.len() {
+        let obj: strata_providers.RemoteObject = remote_objs[r_i]
+        if !obj.is_dir && !std.text.starts_with(obj.path, "${ARCHIVE_DIR_NAME}/") {
+            let logical: str = decode_remote_path(obj.path, vault)?
+            if strata_core.is_ignored(logical, ignore_patterns) || !strata_core.validate_relative_path(logical) {
+                skipped += 1u64
+            } else {
+                let plain: Vec<u8> = read_remote_plain(obj.path, obj.size_bytes, vault)?
+                let mtime_u: u64 = if obj.mtime_unix > 0i64 { obj.mtime_unix.to_u64() } else { 0u64 }
+                remotes.push(RemoteMetaEntry {
+                    logical_path: logical.clone(),
+                    remote_path: obj.path.clone(),
+                    raw_size: obj.size_bytes,
+                    meta: strata_core.FileMeta {
+                        path: logical, size_bytes: plain.len(), mtime_unix: mtime_u,
+                        sha256_hex: sha256_hex(plain.view_of()), is_dir: false,
+                    },
+                })
+            }
+        }
+        r_i += 1u64
+    }
+    let snaps: Vec<SnapshotRecord> = db.list_snapshots(remote.id)?
+    let all_paths: Vec<str> = []
+    let p1: u64 = 0u64
+    while p1 < locals.len() { add_unique_path(mut all_paths, locals[p1].path); p1 += 1u64 }
+    let p2: u64 = 0u64
+    while p2 < remotes.len() { add_unique_path(mut all_paths, remotes[p2].logical_path); p2 += 1u64 }
+    let p3: u64 = 0u64
+    while p3 < snaps.len() { add_unique_path(mut all_paths, snaps[p3].rel_path); p3 += 1u64 }
+
+    let out: SyncOutcome = SyncOutcome {
+        uploaded: 0u64, downloaded: 0u64, archived_local: 0u64, archived_remote: 0u64,
+        deleted_local: 0u64, deleted_remote: 0u64, conflicts: 0u64, skipped_ignored: skipped,
+    }
+    let idx: u64 = 0u64
+    while idx < all_paths.len() {
+        let rel: str = all_paths[idx].clone()
+        let base_opt: Option<strata_core.FileMeta> = match db.get_snapshot(remote.id, rel)? {
+            .Some(s) => .Some(strata_core.FileMeta {
+                path: s.rel_path, size_bytes: s.size_bytes,
+                mtime_unix: if s.mtime_unix > 0i64 { s.mtime_unix.to_u64() } else { 0u64 },
+                sha256_hex: s.sha256_hex, is_dir: s.is_dir,
+            }),
+            .None => .None,
+        }
+        let local_opt: Option<strata_core.FileMeta> = find_local_meta(locals.view_of(), rel)
+        let rem_entry_opt: Option<RemoteMetaEntry> = find_remote_meta(remotes.view_of(), rel)
+        let rem_meta_opt: Option<strata_core.FileMeta> = match rem_entry_opt { .Some(e) => .Some(e.meta.clone()), .None => .None }
+        let action: strata_core.SyncAction = strata_core.plan_reconcile(remote.mirror_direction, remote.soft_archive, base_opt, local_opt, rem_meta_opt)
+        match action {
+            .NoOp => (),
+            .Upload => {
+                let data: Vec<u8> = read_local_file(join_path(local_root, rel))?
+                let rpath: str = encode_remote_path(rel, vault)?
+                let payload: Vec<u8> = seal_if_vault(data.view_of(), vault)?
+                let _ = try { strata_providers.CloudBackend.write_object(rpath, payload.view_of())? } catch { _ => fail EngineError.Provider { detail: "upload failed: ${rel}" } }
+                db.upsert_snapshot(SnapshotRecord { remote_id: remote.id.clone(), rel_path: rel.clone(), size_bytes: data.len(), mtime_unix: now_unix, sha256_hex: sha256_hex(data.view_of()), is_dir: false })?
+                db.append_log(now_unix, "info", remote.id, "uploaded ${rel}")?
+                out.uploaded += 1u64
+            },
+            .Download => {
+                let entry: RemoteMetaEntry = rem_entry_opt ?? fail EngineError.NotFound { detail: "missing remote entry: ${rel}" }
+                let plain: Vec<u8> = read_remote_plain(entry.remote_path, entry.raw_size, vault)?
+                write_local_file(join_path(local_root, rel), plain.view_of())?
+                db.upsert_snapshot(SnapshotRecord { remote_id: remote.id.clone(), rel_path: rel.clone(), size_bytes: plain.len(), mtime_unix: now_unix, sha256_hex: sha256_hex(plain.view_of()), is_dir: false })?
+                db.append_log(now_unix, "info", remote.id, "downloaded ${rel}")?
+                out.downloaded += 1u64
+            },
+            .ArchiveAndDeleteLocal => {
+                archive_local_file(local_root, rel, now_unix)?
+                db.delete_snapshot(remote.id, rel)?
+                db.append_log(now_unix, "info", remote.id, "archived local ${rel}")?
+                out.archived_local += 1u64
+            },
+            .ArchiveAndDeleteRemote => {
+                let entry: RemoteMetaEntry = rem_entry_opt ?? fail EngineError.NotFound { detail: "missing remote entry: ${rel}" }
+                let arc_path: str = "${ARCHIVE_DIR_NAME}/${now_unix}/${entry.remote_path}"
+                let _ = try { strata_providers.CloudBackend.move_object(entry.remote_path, arc_path)? } catch { _ => fail EngineError.Provider { detail: "archive move failed: ${rel}" } }
+                db.delete_snapshot(remote.id, rel)?
+                db.append_log(now_unix, "info", remote.id, "archived remote ${rel}")?
+                out.archived_remote += 1u64
+            },
+            .DeleteLocal => {
+                remove_if_exists(join_path(local_root, rel))?
+                db.delete_snapshot(remote.id, rel)?
+                out.deleted_local += 1u64
+            },
+            .DeleteRemote => {
+                let entry: RemoteMetaEntry = rem_entry_opt ?? fail EngineError.NotFound { detail: "missing remote entry: ${rel}" }
+                let _ = try { strata_providers.CloudBackend.delete_object(entry.remote_path)? } catch { _ => fail EngineError.Provider { detail: "delete failed: ${rel}" } }
+                db.delete_snapshot(remote.id, rel)?
+                out.deleted_remote += 1u64
+            },
+            .Conflict => {
+                let lm: i64 = match local_opt { .Some(l) => l.mtime_unix.to_i64(), .None => 0i64 }
+                let ls: u64 = match local_opt { .Some(l) => l.size_bytes, .None => 0u64 }
+                let rm: i64 = match rem_meta_opt { .Some(r) => r.mtime_unix.to_i64(), .None => 0i64 }
+                let rs: u64 = match rem_meta_opt { .Some(r) => r.size_bytes, .None => 0u64 }
+                let cid: str = "${remote.id}:${rel}:${now_unix}"
+                let now_u: u64 = if now_unix > 0i64 { now_unix.to_u64() } else { 0u64 }
+                let copy_name: str = strata_core.conflict_filename(rel, os_tag(), now_u)
+                db.upsert_conflict(ConflictRecord { id: cid, remote_id: remote.id.clone(), rel_path: rel.clone(), local_mtime: lm, remote_mtime: rm, local_size: ls, remote_size: rs, status: "pending" })?
+                db.append_log(now_unix, "warn", remote.id, "conflict on ${rel}; suggested copy ${copy_name}")?
+                out.conflicts += 1u64
+            },
+        }
+        idx += 1u64
+    }
+    out
+}

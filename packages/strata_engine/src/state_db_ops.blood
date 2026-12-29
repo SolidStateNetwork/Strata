@@ -1,0 +1,160 @@
+namespace strata_engine
+
+/// Inserts or replaces a sparse VFS block entry.
+pub fn StateDb.upsert_vfs_block(mut s: StateDb, rec: VfsBlockRecord) needs { std.sys.Fs } fails { EngineError } {
+    let params: Vec<bsqlite.OwnedVal> = [
+        bsqlite.OwnedVal.text(rec.remote_id),
+        bsqlite.OwnedVal.text(rec.rel_path),
+        bsqlite.OwnedVal.Int(rec.block_index.to_i64()),
+        bsqlite.OwnedVal.Int(rec.size_bytes.to_i64()),
+        bsqlite.OwnedVal.bool(rec.pinned),
+        bsqlite.OwnedVal.Int(rec.last_access_unix),
+        bsqlite.OwnedVal.text(rec.data_path),
+    ]
+    let _ = exec_params_sql(mut s.db, "INSERT OR REPLACE INTO vfs_blocks (remote_id, rel_path, block_index, size_bytes, pinned, last_access_unix, data_path) VALUES (?, ?, ?, ?, ?, ?, ?)", params.view_of(), "upsert_vfs_block")?
+}
+
+/// Fetches a single VFS block record by `(remote_id, rel_path, block_index)`.
+pub fn StateDb.get_vfs_block(mut s: StateDb, remote_id: str, rel_path: str, block_index: u64) -> Option<VfsBlockRecord> needs { std.sys.Fs } fails { EngineError } {
+    let params: Vec<bsqlite.OwnedVal> = [bsqlite.OwnedVal.text(remote_id), bsqlite.OwnedVal.text(rel_path), bsqlite.OwnedVal.Int(block_index.to_i64())]
+    let rs: bsqlite.RowSet = query_params_sql(mut s.db, "SELECT remote_id, rel_path, block_index, size_bytes, pinned, last_access_unix, data_path FROM vfs_blocks WHERE remote_id = ? AND rel_path = ? AND block_index = ?", params.view_of(), "get_vfs_block")?
+    if rs.is_empty() { return .None }
+    .Some(VfsBlockRecord {
+        remote_id: cell_text(rs, 0u64, 0u64),
+        rel_path: cell_text(rs, 0u64, 1u64),
+        block_index: cell_u64(rs, 0u64, 2u64),
+        size_bytes: cell_u64(rs, 0u64, 3u64),
+        pinned: cell_i64(rs, 0u64, 4u64) != 0i64,
+        last_access_unix: cell_i64(rs, 0u64, 5u64),
+        data_path: cell_text(rs, 0u64, 6u64),
+    })
+}
+
+/// Updates the `last_access_unix` timestamp for a cached block.
+pub fn StateDb.touch_vfs_block(mut s: StateDb, remote_id: str, rel_path: str, block_index: u64, now_unix: i64) needs { std.sys.Fs } fails { EngineError } {
+    let params: Vec<bsqlite.OwnedVal> = [bsqlite.OwnedVal.Int(now_unix), bsqlite.OwnedVal.text(remote_id), bsqlite.OwnedVal.text(rel_path), bsqlite.OwnedVal.Int(block_index.to_i64())]
+    let _ = exec_params_sql(mut s.db, "UPDATE vfs_blocks SET last_access_unix = ? WHERE remote_id = ? AND rel_path = ? AND block_index = ?", params.view_of(), "touch_vfs_block")?
+}
+
+/// Lists all VFS blocks ordered oldest-first for LRU eviction.
+pub fn StateDb.list_vfs_blocks_lru(mut s: StateDb) -> Vec<VfsBlockRecord> needs { std.sys.Fs } fails { EngineError } {
+    let empty: Vec<bsqlite.OwnedVal> = []
+    let rs: bsqlite.RowSet = query_params_sql(mut s.db, "SELECT remote_id, rel_path, block_index, size_bytes, pinned, last_access_unix, data_path FROM vfs_blocks ORDER BY last_access_unix ASC, block_index ASC", empty.view_of(), "list_vfs_blocks_lru")?
+    let out: Vec<VfsBlockRecord> = []
+    let i: u64 = 0u64
+    while i < rs.len() {
+        out.push(VfsBlockRecord {
+            remote_id: cell_text(rs, i, 0u64),
+            rel_path: cell_text(rs, i, 1u64),
+            block_index: cell_u64(rs, i, 2u64),
+            size_bytes: cell_u64(rs, i, 3u64),
+            pinned: cell_i64(rs, i, 4u64) != 0i64,
+            last_access_unix: cell_i64(rs, i, 5u64),
+            data_path: cell_text(rs, i, 6u64),
+        })
+        i += 1u64
+    }
+    out
+}
+
+/// Deletes a single VFS block record.
+pub fn StateDb.delete_vfs_block(mut s: StateDb, remote_id: str, rel_path: str, block_index: u64) needs { std.sys.Fs } fails { EngineError } {
+    let params: Vec<bsqlite.OwnedVal> = [bsqlite.OwnedVal.text(remote_id), bsqlite.OwnedVal.text(rel_path), bsqlite.OwnedVal.Int(block_index.to_i64())]
+    let _ = exec_params_sql(mut s.db, "DELETE FROM vfs_blocks WHERE remote_id = ? AND rel_path = ? AND block_index = ?", params.view_of(), "delete_vfs_block")?
+}
+
+/// Deletes all VFS block metadata rows for a given `remote_id`.
+pub fn StateDb.delete_remote_vfs_blocks(mut s: StateDb, remote_id: str) needs { std.sys.Fs } fails { EngineError } {
+    let params: Vec<bsqlite.OwnedVal> = [bsqlite.OwnedVal.text(remote_id)]
+    let _ = exec_params_sql(mut s.db, "DELETE FROM vfs_blocks WHERE remote_id = ?", params.view_of(), "delete_remote_vfs_blocks")?
+}
+
+/// Deletes all VFS block metadata rows across all remotes.
+pub fn StateDb.delete_all_vfs_blocks(mut s: StateDb) needs { std.sys.Fs } fails { EngineError } {
+    exec_sql(mut s.db, "DELETE FROM vfs_blocks", "delete_all_vfs_blocks")?
+}
+
+/// Returns total cached VFS bytes across all remotes.
+pub fn StateDb.total_vfs_bytes(mut s: StateDb) -> u64 needs { std.sys.Fs } fails { EngineError } {
+    let blocks: Vec<VfsBlockRecord> = s.list_vfs_blocks_lru()?
+    let total: u64 = 0u64
+    let i: u64 = 0u64
+    while i < blocks.len() {
+        total += blocks[i].size_bytes
+        i += 1u64
+    }
+    total
+}
+
+/// Updates the `pinned` flag for all VFS blocks matching `remote_id` and `rel_path` prefix.
+pub fn StateDb.set_vfs_pinned_prefix(mut s: StateDb, remote_id: str, prefix: str, pinned: bool) -> u64 needs { std.sys.Fs } fails { EngineError } {
+    let blocks: Vec<VfsBlockRecord> = s.list_vfs_blocks_lru()?
+    let changed: u64 = 0u64
+    let i: u64 = 0u64
+    while i < blocks.len() {
+        let b: VfsBlockRecord = blocks[i]
+        if b.remote_id == remote_id && (prefix.len == 0u64 || std.text.starts_with(b.rel_path, prefix)) {
+            let params: Vec<bsqlite.OwnedVal> = [bsqlite.OwnedVal.bool(pinned), bsqlite.OwnedVal.text(b.remote_id), bsqlite.OwnedVal.text(b.rel_path), bsqlite.OwnedVal.Int(b.block_index.to_i64())]
+            let _ = exec_params_sql(mut s.db, "UPDATE vfs_blocks SET pinned = ? WHERE remote_id = ? AND rel_path = ? AND block_index = ?", params.view_of(), "set_vfs_pinned_prefix")?
+            changed += 1u64
+        }
+        i += 1u64
+    }
+    changed
+}
+
+/// Inserts or replaces a conflict row.
+pub fn StateDb.upsert_conflict(mut s: StateDb, c: ConflictRecord) needs { std.sys.Fs } fails { EngineError } {
+    let params: Vec<bsqlite.OwnedVal> = [
+        bsqlite.OwnedVal.text(c.id), bsqlite.OwnedVal.text(c.remote_id), bsqlite.OwnedVal.text(c.rel_path),
+        bsqlite.OwnedVal.Int(c.local_mtime), bsqlite.OwnedVal.Int(c.remote_mtime),
+        bsqlite.OwnedVal.Int(c.local_size.to_i64()), bsqlite.OwnedVal.Int(c.remote_size.to_i64()), bsqlite.OwnedVal.text(c.status),
+    ]
+    let _ = exec_params_sql(mut s.db, "INSERT OR REPLACE INTO conflicts (id, remote_id, rel_path, local_mtime, remote_mtime, local_size, remote_size, status) VALUES (?, ?, ?, ?, ?, ?, ?, ?)", params.view_of(), "upsert_conflict")?
+}
+
+/// Lists conflict rows for `remote_id`.
+pub fn StateDb.list_conflicts(mut s: StateDb, remote_id: str) -> Vec<ConflictRecord> needs { std.sys.Fs } fails { EngineError } {
+    let params: Vec<bsqlite.OwnedVal> = [bsqlite.OwnedVal.text(remote_id)]
+    let rs: bsqlite.RowSet = query_params_sql(mut s.db, "SELECT id, remote_id, rel_path, local_mtime, remote_mtime, local_size, remote_size, status FROM conflicts WHERE remote_id = ? ORDER BY id", params.view_of(), "list_conflicts")?
+    let out: Vec<ConflictRecord> = []
+    let i: u64 = 0u64
+    while i < rs.len() {
+        out.push(ConflictRecord {
+            id: cell_text(rs, i, 0u64), remote_id: cell_text(rs, i, 1u64), rel_path: cell_text(rs, i, 2u64),
+            local_mtime: cell_i64(rs, i, 3u64), remote_mtime: cell_i64(rs, i, 4u64),
+            local_size: cell_u64(rs, i, 5u64), remote_size: cell_u64(rs, i, 6u64), status: cell_text(rs, i, 7u64),
+        })
+        i += 1u64
+    }
+    out
+}
+
+/// Updates the resolution status of a conflict row.
+pub fn StateDb.resolve_conflict(mut s: StateDb, id: str, status: str) needs { std.sys.Fs } fails { EngineError } {
+    let params: Vec<bsqlite.OwnedVal> = [bsqlite.OwnedVal.text(status), bsqlite.OwnedVal.text(id)]
+    let _ = exec_params_sql(mut s.db, "UPDATE conflicts SET status = ? WHERE id = ?", params.view_of(), "resolve_conflict")?
+}
+
+/// Appends an activity log entry after scrubbing secrets with `strata_core.redact_secrets`.
+pub fn StateDb.append_log(mut s: StateDb, ts_unix: i64, level: str, remote_id: str, message: str) needs { std.sys.Fs } fails { EngineError } {
+    let clean: str = strata_core.redact_secrets(message)
+    let params: Vec<bsqlite.OwnedVal> = [bsqlite.OwnedVal.Int(ts_unix), bsqlite.OwnedVal.text(level), bsqlite.OwnedVal.text(remote_id), bsqlite.OwnedVal.text(clean)]
+    let _ = exec_params_sql(mut s.db, "INSERT INTO activity_logs (ts_unix, level, remote_id, message) VALUES (?, ?, ?, ?)", params.view_of(), "append_log")?
+}
+
+/// Lists persisted activity log entries ordered by ascending `id`.
+pub fn StateDb.list_logs(mut s: StateDb, limit: u64) -> Vec<strata_core.ActivityLogEntry> needs { std.sys.Fs } fails { EngineError } {
+    let params: Vec<bsqlite.OwnedVal> = [bsqlite.OwnedVal.Int(limit.to_i64())]
+    let rs: bsqlite.RowSet = query_params_sql(mut s.db, "SELECT id, ts_unix, level, remote_id, message FROM activity_logs ORDER BY id ASC LIMIT ?", params.view_of(), "list_logs")?
+    let out: Vec<strata_core.ActivityLogEntry> = []
+    let i: u64 = 0u64
+    while i < rs.len() {
+        out.push(strata_core.ActivityLogEntry {
+            id: cell_u64(rs, i, 0u64), timestamp_unix: cell_u64(rs, i, 1u64),
+            level: cell_text(rs, i, 2u64), scope: cell_text(rs, i, 3u64), message: cell_text(rs, i, 4u64),
+        })
+        i += 1u64
+    }
+    out
+}

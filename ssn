@@ -1,0 +1,158 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+BIN_DIR="${REPO_ROOT}/.blood-bin"
+VERSION_FILE="${REPO_ROOT}/.blood-version"
+
+BLOOD_VERSION="$(awk -F= '$1=="BLOOD_VERSION"{print $2; exit}' "$VERSION_FILE" | tr -d '\r')"
+find_blood() {
+  if command -v blood >/dev/null 2>&1; then
+    command -v blood
+    return
+  fi
+  local base="${HOME}/.local/blood/${BLOOD_VERSION}"
+  if [[ -x "${base}/bin/blood" ]]; then
+    echo "${base}/bin/blood"
+    return
+  fi
+  if [[ -x "${base}/blood" ]]; then
+    echo "${base}/blood"
+    return
+  fi
+  find "$base" -maxdepth 3 -type f -name blood -perm -u+x 2>/dev/null | head -n 1 || true
+}
+
+require_blood() {
+  local b
+  b="$(find_blood)"
+  if [[ -z "$b" ]]; then
+    echo "Blood ${BLOOD_VERSION} not found. Run ./ssn bootstrap first." >&2
+    exit 1
+  fi
+  echo "$b"
+}
+
+require_bin() {
+  local name="$1"
+  local path="${BIN_DIR}/${name}"
+  if [[ ! -x "$path" ]]; then
+    echo "Missing ${path}. Run ./ssn build first." >&2
+    exit 1
+  fi
+  echo "$path"
+}
+
+cmd="${1:-help}"
+shift || true
+
+case "$cmd" in
+  bootstrap)
+    exec "${REPO_ROOT}/scripts/bootstrap-blood.sh" "$@"
+    ;;
+  check)
+    BLOOD="$(require_blood)"
+    exec "$BLOOD" check --all-errors "$@"
+    ;;
+  lint)
+    BLOOD="$(require_blood)"
+    exec "$BLOOD" lint "$@"
+    ;;
+  test)
+    BLOOD="$(require_blood)"
+    exec "$BLOOD" test --all-reaching "$@"
+    ;;
+  build)
+    exec "${REPO_ROOT}/scripts/bootstrap-blood.sh" "$@"
+    ;;
+  run)
+    bin="$(require_bin strata)"
+    exec "$bin" "$@"
+    ;;
+  verify)
+    bin="$(require_bin ssn-blueprint)"
+    exec "$bin" verify "$@"
+    ;;
+  seam-audit)
+    bin="$(require_bin ssn-blueprint)"
+    exec "$bin" seam-audit "$@"
+    ;;
+  eval-routing)
+    bin="$(require_bin ssn-blueprint)"
+    exec "$bin" eval-routing "$@"
+    ;;
+  audit-deps-ci)
+    bin="$(require_bin ssn-blueprint)"
+    exec "$bin" audit-deps-ci "$@"
+    ;;
+  init)
+    bin="$(require_bin ssn-blueprint)"
+    exec "$bin" init "$@"
+    ;;
+  doctor)
+    bin="$(require_bin ssn-blueprint)"
+    exec "$bin" doctor "$@"
+    ;;
+  clean)
+    bin="$(require_bin ssn-blueprint)"
+    exec "$bin" clean "$@"
+    ;;
+  manager)
+    bin="$(require_bin ssn-blueprint)"
+    exec "$bin" manager "$@"
+    ;;
+  ui-verify)
+    bin="$(require_bin ssn-ui-audit)"
+    exec "$bin" verify "$@"
+    ;;
+  canvas)
+    bin="$(require_bin ssn-ui-audit)"
+    exec "$bin" canvas "$@"
+    ;;
+  hook)
+    bin="$(require_bin ssn-hooks)"
+    exec "$bin" "$@"
+    ;;
+  mcp)
+    bin="$(require_bin ssn-memory-mcp)"
+    exec "$bin" "$@"
+    ;;
+  verify-all)
+    BLOOD="$(require_blood)"
+    "${BLOOD}" check --all-errors
+    "${BLOOD}" lint
+    "${BLOOD}" test --all-reaching
+    "${REPO_ROOT}/scripts/bootstrap-blood.sh"
+    "$(require_bin ssn-blueprint)" verify
+    "$(require_bin ssn-ui-audit)" verify
+    ;;
+  help|-h|--help)
+    cat <<EOF
+Usage: ./ssn <command> [args...]
+Commands:
+  bootstrap       Install pinned Blood + wgpu-native toolchain
+  check           Run blood check --all-errors
+  lint            Run blood lint
+  test            Run blood test --all-reaching
+  build           Fetch deps and build all 5 binaries into .blood-bin/
+  run             Run .blood-bin/strata
+  verify          Run ssn-blueprint verify
+  seam-audit      Run ssn-blueprint seam-audit
+  eval-routing    Run ssn-blueprint eval-routing
+  audit-deps-ci   Run ssn-blueprint audit-deps-ci
+  init            Run ssn-blueprint init
+  doctor          Run ssn-blueprint doctor
+  clean           Run ssn-blueprint clean
+  manager         Run ssn-blueprint manager
+  ui-verify       Run ssn-ui-audit verify
+  canvas          Run ssn-ui-audit canvas
+  hook            Run ssn-hooks
+  mcp             Run ssn-memory-mcp
+  verify-all      Run check, lint, test, build, verify, and ui-verify
+EOF
+    ;;
+  *)
+    echo "Unknown command: $cmd" >&2
+    exit 2
+    ;;
+esac

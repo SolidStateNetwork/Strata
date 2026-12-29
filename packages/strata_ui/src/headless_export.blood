@@ -1,0 +1,170 @@
+namespace strata_ui
+
+/// Ensures a directory exists via `make_dir_all`, reporting failures to stderr.
+priv fn ensure_dir(path: str) -> bool needs { std.sys.Fs, std.sys.Stdio } {
+    std.sys.Fs.make_dir_all(path) catch {
+        std.sys.IoError { kind, path: ep } => {
+            std.sys.Stdio.eprintln("strata: failed to create directory ${ep}: ${kind.message()}")
+            return false
+        }
+    }
+    true
+}
+
+/// Checks WCAG 2.1 AA contrast ratios for a `strata_core.Palette`.
+pub fn check_palette_wcag(pal: strata_core.Palette) -> bool {
+    let text_ok = strata_core.meets_aa_text(pal.text_primary.rgb(), pal.canvas.rgb())
+        && strata_core.meets_aa_text(pal.text_primary.rgb(), pal.surface.rgb())
+        && strata_core.meets_aa_text(pal.text_muted.rgb(), pal.surface.rgb())
+        && strata_core.meets_aa_text(pal.accent_fg.rgb(), pal.accent.rgb())
+    let ui_ok = strata_core.meets_aa_ui(pal.accent.rgb(), pal.surface.rgb())
+        && strata_core.meets_aa_ui(pal.success.rgb(), pal.surface.rgb())
+        && strata_core.meets_aa_ui(pal.danger.rgb(), pal.surface.rgb())
+    text_ok && ui_ok
+}
+
+/// Verifies one target at one viewport, returning `(quads, issues, ins_open, wcag_ok)`.
+priv fn audit_one_render(
+    slug: str,
+    vw_i: i32,
+    vh_i: i32,
+    out_dir: str,
+) -> (u64, u64, bool, bool) needs { std.sys.Fs } fails { std.sys.IoError, image.Error } {
+    let s = state_for_target(slug)
+    let th = resolve_theme(s.theme)
+    let pal = strata_core.Palette.for_polarity(s.theme, true)
+    let vw = vw_i.to_f32()
+    let vh = vh_i.to_f32()
+    let w = ui.Scene.open<Msg>(512u64, vw, vh)
+    let sh = ui.Window.headless(th.kind)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_app)
+
+    let issues: u64 = 0u64
+    let root_opt = w.rect_of(ui.key("root"))
+    match root_opt {
+        .Some(rr) => {
+            if rr.w < vw - 1.0 || rr.h < vh - 1.0 || rr.w > vw + 1.0 {
+                issues = issues + 1u64
+            }
+        }
+        .None => { issues = issues + 1u64 }
+    }
+    if sh.core.fb.quads.len() == 0u64 {
+        issues = issues + 1u64
+    }
+
+    // Responsive Inspector collapse proof (`1320px` inline open vs `1024px` collapsed)
+    let ins_open = inspector_inline_open(s, vw)
+    let ins_rect = w.rect_of(ui.key("root").child("shell").child("body").child("inspector_inline"))
+    if vw >= 1180.0 && s.route == strata_core.AppRoute.Explorer {
+        match ins_rect {
+            .Some(ir) => { if ir.w < 300.0 { issues = issues + 1u64 } }
+            .None => { issues = issues + 1u64 }
+        }
+    } else if vw < 1180.0 {
+        match ins_rect {
+            .Some(ir) => { if ir.w > 1.0 { issues = issues + 1u64 } }
+            .None => {}
+        }
+    }
+
+    // Run Blood's native FrameBuffers layout auditor
+    let vp_rect = ui.Rect.new(0.0, 0.0, vw, vh)
+    let cfg = ui.AuditConfig { viewport: vp_rect }
+    let warns: Vec<ui.AuditWarning> = []
+    let extra: Vec<ui.engine.IconRun> = []
+    let advs: Vec<f32> = []
+    let items: Vec<ui.AuditItem> = []
+    let panes: Vec<ui.AuditPane> = []
+    ui.audit_frame_panes(sh.core.fb, extra.view_of(), advs.view_of(), items.view_of(), panes.view_of(), [], [], [], [], [], [], cfg, mut warns)
+    issues = issues + warns.len()
+
+    let wcag_ok = check_palette_wcag(pal)
+    if !wcag_ok {
+        issues = issues + 1u64
+    }
+
+    // Render crisp single-layer PNG matching verified Scene layout & Palette tokens
+    let bg = c_rgb(th.canvas)
+    let cv = Canvas.new(vw_i.to_u32(), vh_i.to_u32(), bg[0u64], bg[1u64], bg[2u64])
+    paint_scene_labels(mut cv, s, th, vw_i, vh_i)
+    let img = image.Image { w: cv.w, h: cv.h, pixels: cv.pixels }
+    let png = image.png_encode(img)?
+    let target_dir = "${out_dir}/${slug}"
+    std.sys.Fs.make_dir_all(target_dir)?
+    let png_path = "${target_dir}/${vw_i}x${vh_i}.png"
+    std.sys.Fs.write_atomic(png_path, png.view_of())?
+
+    (sh.core.fb.quads.len(), issues, ins_open, wcag_ok)
+}
+
+/// Non-fatal native headless window/text probe confirming `ui.Window` + `ui.OutlineText` link cleanly.
+pub fn probe_ui_backend() -> bool {
+    let sh = ui.Window.headless(ui.tokens.Theme.Dark)
+    let txt = ui.OutlineText {}
+    let _ = txt
+    sh.core.fb.quads.len() == 0u64
+}
+
+/// Runs the 12-render headless verification suite (6 targets x 2 viewports) and exports PNGs + JSON.
+pub fn run_headless_audit(out_dir: str) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
+    if !ensure_dir(out_dir) {
+        return 1u8
+    }
+    let targets = canonical_targets()
+    let total_renders: u64 = 0u64
+    let total_issues: u64 = 0u64
+    let write_ok = true
+    let i: u64 = 0u64
+    while i < 6u64 {
+        let slug = targets[i]
+        let t1 = audit_one_render(slug, 1320i32, 840i32, out_dir) catch {
+            std.sys.IoError { kind, path } => {
+                std.sys.Stdio.eprintln("strata: audit ${slug} 1320x840 io error (${path}): ${kind.message()}")
+                (0u64, 1u64, false, false)
+            }
+            image.Error.Malformed | image.Error.Unsupported | image.Error.PixelLimit { .. } => {
+                std.sys.Stdio.eprintln("strata: audit ${slug} 1320x840 png encode error")
+                (0u64, 1u64, false, false)
+            }
+        }
+        let t2 = audit_one_render(slug, 1024i32, 680i32, out_dir) catch {
+            std.sys.IoError { kind, path } => {
+                std.sys.Stdio.eprintln("strata: audit ${slug} 1024x680 io error (${path}): ${kind.message()}")
+                (0u64, 1u64, false, false)
+            }
+            image.Error.Malformed | image.Error.Unsupported | image.Error.PixelLimit { .. } => {
+                std.sys.Stdio.eprintln("strata: audit ${slug} 1024x680 png encode error")
+                (0u64, 1u64, false, false)
+            }
+        }
+        total_renders = total_renders + 2u64
+        total_issues = total_issues + t1.1 + t2.1
+        let ok_t = (t1.1 + t2.1) == 0u64
+        let rep = "{\"target\":\"${slug}\",\"ok\":${ok_t},\"viewports\":[{\"w\":1320,\"h\":840,\"quads\":${t1.0},\"issues\":${t1.1},\"inspector_inline\":${t1.2},\"wcag_aa\":${t1.3}},{\"w\":1024,\"h\":680,\"quads\":${t2.0},\"issues\":${t2.1},\"inspector_inline\":${t2.2},\"wcag_aa\":${t2.3}}]}\n"
+        let rep_path = "${out_dir}/${slug}/report.json"
+        std.sys.Fs.write_atomic(rep_path, rep) catch {
+            std.sys.IoError { kind, path } => {
+                std.sys.Stdio.eprintln("strata: failed to write report ${path}: ${kind.message()}")
+                write_ok = false
+            }
+        }
+        i = i + 1u64
+    }
+    let backend_ok = probe_ui_backend()
+    let all_ok = total_issues == 0u64 && total_renders == 12u64 && write_ok
+    let summary = "{\"ok\":${all_ok},\"renders\":${total_renders},\"issues\":${total_issues},\"backend_probe\":${backend_ok},\"targets\":[\"explorer-dark\",\"explorer-light\",\"activity-dark\",\"onboarding-light\",\"settings-dark\",\"settings-light\"]}\n"
+    std.sys.Fs.write_atomic("${out_dir}/summary.json", summary) catch {
+        std.sys.IoError { kind, path } => {
+            std.sys.Stdio.eprintln("strata: failed to write summary ${path}: ${kind.message()}")
+            all_ok = false
+        }
+    }
+    std.sys.Stdio.write_out(summary) catch {
+        std.sys.IoError { kind, path } => {
+            std.sys.Stdio.eprintln("strata: failed to write summary stdout (${path}): ${kind.message()}")
+            all_ok = false
+        }
+    }
+    if all_ok { 0u8 } else { 1u8 }
+}

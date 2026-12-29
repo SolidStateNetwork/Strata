@@ -1,0 +1,186 @@
+namespace ssn_common
+
+/// Aggregated errors and warnings produced by repository hygiene scanning.
+pub struct HygieneReport {
+    pub errors: Vec<str>,
+    pub warnings: Vec<str>,
+}
+
+priv fn is_emoji_neighbor(cp: u32) -> bool {
+    if cp >= 0x1F000u32 && cp <= 0x1FAFFu32 {
+        return true
+    }
+    if cp >= 0x2600u32 && cp <= 0x27BFu32 {
+        return true
+    }
+    cp == 0xFE0Fu32 || cp == 0x20E3u32
+}
+
+/// Detects Trojan Source bidi controls, Unicode tag chars, mid-file BOM, zero-width chars, and unsafe ZWJ.
+pub fn scan_unicode_safety(text: str) -> Vec<str> {
+    let hits: Vec<str> = []
+    let n = text.len()
+    let i: u64 = 0
+    let prev_cp: u32 = 0u32
+    while i < n {
+        let d = std.text.decode_char(text, i)
+        let cp = std.text.scalar_at(text, i)
+        let next_at = i + d.len
+        let next_cp: u32 = if next_at < n { std.text.scalar_at(text, next_at) } else { 0u32 }
+        if (cp >= 0x202Au32 && cp <= 0x202Eu32) || (cp >= 0x2066u32 && cp <= 0x2069u32) {
+            hits.push("forbidden bidi control scalar at byte ${i}")
+        } else if cp >= 0xE0000u32 && cp <= 0xE007Fu32 {
+            hits.push("forbidden Unicode tag scalar at byte ${i}")
+        } else if cp == 0xFEFFu32 && i > 0 {
+            hits.push("mid-file BOM scalar at byte ${i}")
+        } else if cp == 0x200Bu32 || cp == 0x200Cu32 {
+            hits.push("forbidden zero-width scalar at byte ${i}")
+        } else if cp == 0x200Du32 {
+            if !is_emoji_neighbor(prev_cp) && !is_emoji_neighbor(next_cp) {
+                hits.push("unsafe non-emoji ZWJ scalar at byte ${i}")
+            }
+        }
+        prev_cp = cp
+        i = next_at
+    }
+    hits
+}
+
+/// Returns true if text contains CJK ideographs, Kana, or Hangul syllables.
+pub fn has_cjk(text: str) -> bool {
+    let i: u64 = 0
+    while i < text.len() {
+        let d = std.text.decode_char(text, i)
+        let cp = std.text.scalar_at(text, i)
+        if (cp >= 0x4E00u32 && cp <= 0x9FFFu32) || (cp >= 0x3400u32 && cp <= 0x4DBFu32) ||
+           (cp >= 0x3040u32 && cp <= 0x30FFu32) || (cp >= 0xAC00u32 && cp <= 0xD7AFu32) ||
+           (cp >= 0xF900u32 && cp <= 0xFAFFu32) || (cp >= 0x20000u32 && cp <= 0x2A6DFu32) {
+            return true
+        }
+        i = i + d.len
+    }
+    false
+}
+
+/// Returns true if text contains U+2014 em-dash.
+pub fn has_em_dash(text: str) -> bool {
+    let i: u64 = 0
+    while i < text.len() {
+        let d = std.text.decode_char(text, i)
+        if std.text.scalar_at(text, i) == 0x2014u32 {
+            return true
+        }
+        i = i + d.len
+    }
+    false
+}
+
+/// Returns true if text contains Git merge conflict markers.
+pub fn has_merge_conflict(text: str, is_markdown: bool) -> bool {
+    let lines = split_lines_lf(text)
+    for line in lines {
+        if line.starts_with("<<<<<<< ") || line.starts_with(">>>>>>> ") {
+            return true
+        }
+        if !is_markdown && (line == "=======" || line.starts_with("======= ")) {
+            return true
+        }
+    }
+    false
+}
+
+priv fn is_safe_path_user(name: str) -> bool {
+    let low = std.text.ascii_lower_str(name)
+    low == "user" || low == "username" || low == "yourname" || low == "example" ||
+    low == "runner" || low == "ubuntu" || low == "node" || low == "vscode"
+}
+
+/// Scans text for workstation-specific personal home paths.
+pub fn scan_personal_paths(text: str) -> Vec<str> {
+    let hits: Vec<str> = []
+    let u = "Users"
+    let p_mac = std.text.concat("/", std.text.concat(u, "/"))
+    let p_lin = std.text.concat("/", std.text.concat("home", "/"))
+    let p_win_bs = std.text.concat("C:\\", std.text.concat(u, "\\"))
+    let p_win_fs = std.text.concat("C:/", std.text.concat(u, "/"))
+    let prefixes = [p_mac, p_lin, p_win_bs, p_win_fs]
+    for prefix in prefixes {
+        let from: u64 = 0
+        while from < text.len() {
+            let idx = std.text.find_from(text, prefix, from) catch { std.NotFound {} => break }
+            let name_start = idx + prefix.len()
+            let i = name_start
+            while i < text.len() {
+                let c = text.byte(i)
+                if std.text.is_ascii_alnum(c) || c == 95u8 || c == 45u8 || c == 46u8 {
+                    i = i + 1
+                } else {
+                    break
+                }
+            }
+            if i > name_start {
+                let name = slice_str(text, name_start, i)
+                if !is_safe_path_user(name) {
+                    hits.push("personal workstation path detected for user '${name}'")
+                }
+            }
+            from = name_start
+        }
+    }
+    hits
+}
+
+/// Scans source code for unfinished stub markers and debug probes.
+pub fn scan_code_stubs(text: str) -> Vec<str> {
+    let hits: Vec<str> = []
+    let markers = [
+        std.text.concat("TO", "DO"),
+        std.text.concat("FIX", "ME"),
+        std.text.concat("unimple", "mented!"),
+        std.text.concat("to", "do!("),
+        std.text.concat("console.", "log("),
+        std.text.concat("db", "g!("),
+    ]
+    for mark in markers {
+        if text.contains(mark) {
+            hits.push("code stub or debug probe marker detected")
+        }
+    }
+    hits
+}
+
+/// Runs all text hygiene checks and classifies findings into errors and warnings.
+pub fn scan_text_hygiene(text: str, is_markdown: bool, is_code: bool, max_lines: u64) -> HygieneReport {
+    let errors: Vec<str> = []
+    let warnings: Vec<str> = []
+    for e in move scan_secrets(text) {
+        errors.push(move e)
+    }
+    for e in move scan_unicode_safety(text) {
+        errors.push(move e)
+    }
+    for e in move scan_personal_paths(text) {
+        errors.push(move e)
+    }
+    if has_merge_conflict(text, is_markdown) {
+        errors.push("merge conflict marker detected")
+    }
+    if has_cjk(text) {
+        warnings.push("CJK characters detected")
+    }
+    if has_em_dash(text) {
+        warnings.push("em-dash (U+2014) detected")
+    }
+    if has_crlf(text) {
+        warnings.push("CRLF line endings detected")
+    }
+    if max_lines > 0 && count_lines(text) > max_lines {
+        warnings.push("file exceeds max line budget (${count_lines(text)} > ${max_lines})")
+    }
+    if is_code {
+        for w in move scan_code_stubs(text) {
+            warnings.push(move w)
+        }
+    }
+    HygieneReport { errors, warnings }
+}

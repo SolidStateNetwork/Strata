@@ -1,0 +1,275 @@
+namespace ssn_common
+
+/// Converts Windows backslashes to POSIX forward slashes.
+pub fn to_posix(p: str) -> str {
+    std.text.replace_ascii_byte(p, 92u8, 47u8)
+}
+
+/// Joins two path segments in POSIX form using std.path.join.
+pub fn join_path(a: str, b: str) -> str {
+    let pa = to_posix(a)
+    let pb = to_posix(b)
+    if pa.len() == 0 {
+        return pb
+    }
+    if pb.len() == 0 {
+        return pa
+    }
+    std.path.join(pa, pb)
+}
+
+/// Returns a freshly owned substring for valid UTF-8 byte bounds [from, to).
+pub fn slice_str(s: str, from: u64, to: u64) -> str {
+    if to <= from || from >= s.len() {
+        return ""
+    }
+    let end = if to > s.len() { s.len() } else { to }
+    let count = end - from
+    let b = std.text.Builder.with_capacity(count)
+    if s.is_char_boundary(from) && s.is_char_boundary(end) {
+        b.push_str_range(s, from, count)
+    }
+    b.finish()
+}
+
+/// Returns true when path p ends with extension ext (with or without leading dot).
+pub fn has_ext(p: str, ext: str) -> bool {
+    if ext.len() == 0 {
+        return false
+    }
+    let needle = if ext.byte(0) == 46u8 {
+        ext.clone()
+    } else {
+        ".${ext}"
+    }
+    p.ends_with(needle)
+}
+
+/// Returns the final path component in POSIX form.
+pub fn file_basename(p: str) -> str {
+    let norm = to_posix(p)
+    if norm.len() == 0 {
+        return ""
+    }
+    match std.path.file_name_view_in(.Posix, norm) {
+        .Some(v) => "${v}",
+        .None => "",
+    }
+}
+
+/// Returns the parent directory in POSIX form, or "." for bare names.
+pub fn file_dirname(p: str) -> str {
+    let norm = to_posix(p)
+    if norm.len() == 0 {
+        return "."
+    }
+    match std.path.parent_view_in(.Posix, norm) {
+        .Some(v) => "${v}",
+        .None => ".",
+    }
+}
+
+/// Counts lines in text; empty text has 0 lines, trailing LF does not add an extra line.
+pub fn count_lines(text: str) -> u64 {
+    let n = text.len()
+    if n == 0 {
+        return 0
+    }
+    let lines: u64 = 0
+    let i: u64 = 0
+    while i < n {
+        if text.byte(i) == 10u8 {
+            lines = lines + 1
+        }
+        i = i + 1
+    }
+    if text.byte(n - 1) == 10u8 {
+        lines
+    } else {
+        lines + 1
+    }
+}
+
+/// Returns true if text contains any CRLF ("\r\n") line ending sequence.
+pub fn has_crlf(text: str) -> bool {
+    let n = text.len()
+    let i: u64 = 0
+    while i + 1 < n {
+        if text.byte(i) == 13u8 && text.byte(i + 1) == 10u8 {
+            return true
+        }
+        i = i + 1
+    }
+    false
+}
+
+/// Returns true if directory name should be skipped during repository walks.
+pub fn is_ignored_dir(name: str) -> bool {
+    if name == ".git" || name == ".blood" || name == ".blood-bin" {
+        return true
+    }
+    if name == "target" || name == "dist" || name == "shots" || name == "test-results" {
+        return true
+    }
+    if name == ".local" || name == ".claude" || name == ".codex" || name == ".opencode" {
+        return true
+    }
+    name == "node_modules"
+}
+
+@derive(Copy) priv struct GlobState {
+    pi: u64,
+    gi: u64,
+}
+
+/// Matches a POSIX path against a glob supporting exact text, '?', '*', '**', and '**/'.
+pub fn matches_glob(path_str: str, glob: str) -> bool {
+    let p = to_posix(path_str)
+    let g = to_posix(glob)
+    let plen = p.len()
+    let glen = g.len()
+    let cols = glen + 1
+    let total = (plen + 1) * cols
+    // Guard against pathological inputs exceeding 1M DP cells.
+    if total > 1_048_576u64 {
+        return false
+    }
+    let stack: Vec<GlobState> = []
+    let seen = std.Vec.zeroed_u8(total)
+    stack.push(GlobState { pi: 0, gi: 0 })
+    while !stack.is_empty() {
+        let st = stack.pop() catch { std.NotFound {} => break }
+        let pi = st.pi
+        let gi = st.gi
+        if pi > plen || gi > glen {
+            continue
+        }
+        let idx = pi * cols + gi
+        if seen[idx] != 0u8 {
+            continue
+        }
+        seen[idx] = 1u8
+        if gi == glen {
+            if pi == plen {
+                return true
+            }
+            continue
+        }
+        let gc = g.byte(gi)
+        if gc == 42u8 {
+            if gi + 1 < glen && g.byte(gi + 1) == 42u8 {
+                if gi + 2 < glen && g.byte(gi + 2) == 47u8 {
+                    // '**/' matches zero directory segments or consumes one byte.
+                    stack.push(GlobState { pi, gi: gi + 3 })
+                    if pi < plen {
+                        stack.push(GlobState { pi: pi + 1, gi })
+                    }
+                } else {
+                    // '**' matches empty or any byte including '/'.
+                    stack.push(GlobState { pi, gi: gi + 2 })
+                    if pi < plen {
+                        stack.push(GlobState { pi: pi + 1, gi })
+                    }
+                }
+            } else {
+                // '*' matches zero or more non-'/' bytes.
+                stack.push(GlobState { pi, gi: gi + 1 })
+                if pi < plen && p.byte(pi) != 47u8 {
+                    stack.push(GlobState { pi: pi + 1, gi })
+                }
+            }
+        } else if gc == 63u8 {
+            if pi < plen && p.byte(pi) != 47u8 {
+                stack.push(GlobState { pi: pi + 1, gi: gi + 1 })
+            }
+        } else if pi < plen && p.byte(pi) == gc {
+            stack.push(GlobState { pi: pi + 1, gi: gi + 1 })
+        }
+    }
+    false
+}
+
+/// Reads a UTF-8 text file up to 4 MiB, rejecting empty, oversized, binary, or invalid UTF-8 files.
+pub fn read_text_safe(p: str) -> Option<str> needs { std.sys.Fs } {
+    let max_bytes: u64 = 4_194_304u64
+    let raw = std.sys.Fs.read_regular_bounded(p, max_bytes) catch {
+        std.sys.IoError { .. } => return .None
+    }
+    let n = raw.len()
+    if n == 0 || n > max_bytes {
+        return .None
+    }
+    let i: u64 = 0
+    while i < n {
+        if raw.byte(i) == 0u8 {
+            return .None
+        }
+        i = i + 1
+    }
+    let text = raw.into_str() catch { std.Malformed { .. } => return .None }
+    .Some(text)
+}
+
+/// Walks root iteratively and returns sorted POSIX relative file paths, skipping ignored directories.
+pub fn walk_files(root: str) -> Vec<str> needs { std.sys.Fs } {
+    let out: Vec<str> = []
+    let stack: Vec<str> = []
+    stack.push("")
+    while !stack.is_empty() {
+        let rel_dir = stack.pop() catch { std.NotFound {} => break }
+        let full_dir = if rel_dir.len() == 0 {
+            to_posix(root)
+        } else {
+            join_path(root, rel_dir)
+        }
+        let entries = std.sys.Fs.list(full_dir) catch { std.sys.IoError { .. } => continue }
+        for entry in entries {
+            let name = entry.name.clone()
+            if name == "." || name == ".." || name.len() == 0 {
+                continue
+            }
+            let rel = if rel_dir.len() == 0 {
+                name.clone()
+            } else {
+                join_path(rel_dir, name)
+            }
+            match entry.kind {
+                .Dir => {
+                    if !is_ignored_dir(name) {
+                        stack.push(rel)
+                    }
+                }
+                .File => {
+                    out.push(to_posix(rel))
+                }
+                _ => {}
+            }
+        }
+    }
+    out.sort()
+    out
+}
+
+/// Splits text into lines with trailing CR stripped from CRLF sequences.
+pub fn split_lines_lf(text: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let n = text.len()
+    if n == 0 {
+        return out
+    }
+    let start: u64 = 0
+    let i: u64 = 0
+    while i < n {
+        if text.byte(i) == 10u8 {
+            let end = if i > start && text.byte(i - 1) == 13u8 { i - 1 } else { i }
+            out.push(slice_str(text, start, end))
+            start = i + 1
+        }
+        i = i + 1
+    }
+    if start < n {
+        let end = if n > start && text.byte(n - 1) == 13u8 { n - 1 } else { n }
+        out.push(slice_str(text, start, end))
+    }
+    out
+}

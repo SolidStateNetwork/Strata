@@ -1,0 +1,171 @@
+namespace ssn_common
+
+/// Parsed Dev profile block from AGENTS.md section '## 5. Dev profile'.
+pub struct DevProfile {
+    pub quick_test: str,
+    pub full_test: str,
+    pub merge_gate: str,
+    pub high_risk: Vec<str>,
+    pub file_limit: u64,
+}
+
+priv fn strip_backticks(s: str) -> str {
+    let t = std.text.trim(s)
+    if t.len() >= 2 && t.byte(0) == 96u8 && t.byte(t.len() - 1) == 96u8 {
+        return std.text.trim(slice_str(t, 1, t.len() - 1))
+    }
+    t
+}
+
+priv fn split_csv_clean(s: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let start: u64 = 0
+    let i: u64 = 0
+    while i < s.len() {
+        if s.byte(i) == 44u8 {
+            let item = strip_backticks(slice_str(s, start, i))
+            if item.len() > 0 {
+                out.push(item)
+            }
+            start = i + 1
+        }
+        i = i + 1
+    }
+    let last = strip_backticks(slice_str(s, start, s.len()))
+    if last.len() > 0 {
+        out.push(last)
+    }
+    out
+}
+
+/// Parses the '## 5. Dev profile' bullet section from AGENTS.md text.
+pub fn parse_dev_profile(agents_md: str) -> DevProfile {
+    let quick_test = ""
+    let full_test = ""
+    let merge_gate = ""
+    let high_risk: Vec<str> = []
+    let file_limit: u64 = 0
+    let lines = split_lines_lf(agents_md)
+    let in_section = false
+    for line in lines {
+        let t = std.text.trim(line)
+        if t.starts_with("## ") {
+            let low = std.text.ascii_lower_str(t)
+            if in_section {
+                break
+            }
+            if low.contains("dev profile") {
+                in_section = true
+            }
+            continue
+        }
+        if !in_section || !t.starts_with("- ") {
+            continue
+        }
+        let body = slice_str(t, 2, t.len())
+        let colon = std.text.find_from(body, ":", 0) catch { std.NotFound {} => continue }
+        let key = strip_backticks(slice_str(body, 0, colon))
+        let val = std.text.trim(slice_str(body, colon + 1, body.len()))
+        if key == "quick-test" {
+            quick_test = strip_backticks(val)
+        } else if key == "full-test" {
+            full_test = strip_backticks(val)
+        } else if key == "merge-gate" {
+            merge_gate = strip_backticks(val)
+        } else if key == "high-risk" {
+            for item in move split_csv_clean(val) {
+                high_risk.push(move item)
+            }
+        } else if key == "file-limit" {
+            let lim = strip_backticks(val)
+            file_limit = std.text.parse_u64(lim) catch {
+                std.Malformed { .. } | std.Overflow {} => 0u64
+            }
+        }
+    }
+    DevProfile { quick_test, full_test, merge_gate, high_risk, file_limit }
+}
+
+priv fn collect_h2_headings(body: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let in_fence = false
+    for line in split_lines_lf(body) {
+        let t = std.text.trim_start(line)
+        if t.starts_with("```") || t.starts_with("~~~") {
+            in_fence = !in_fence
+            continue
+        }
+        if !in_fence && line.starts_with("## ") {
+            out.push(std.text.trim_end(line))
+        }
+    }
+    out
+}
+
+priv fn has_heading_matching(headings: Vec<str>, needle: str) -> bool {
+    let low_n = std.text.ascii_lower_str(needle)
+    for h in headings {
+        if std.text.ascii_lower_str(h).contains(low_n) {
+            return true
+        }
+    }
+    false
+}
+
+/// Validates strict frontmatter and required role-contract H2 headings.
+pub fn validate_role_contract(rel_path: str, raw: str) -> Vec<str> {
+    let errors: Vec<str> = []
+    let fm = parse_frontmatter_strict(raw)
+    for e in fm.errors {
+        errors.push(e.clone())
+    }
+    let norm = to_posix(rel_path)
+    let headings = collect_h2_headings(fm.body)
+    if norm.ends_with("06-domain-glossary.md") {
+        let required = [
+            "## 1. Bounded Contexts & Ownership",
+            "## 2. Canonical Domain Terms & Avoided Synonyms",
+            "## 3. Layer & Entrypoint Seam Rules",
+            "## 4. Rejected-Scope & Non-Goals Ledger",
+        ]
+        if headings.len() != required.len() {
+            errors.push("06-domain-glossary.md requires exact 4 H2 headings, found ${headings.len()}")
+        }
+        let i: u64 = 0
+        while i < required.len() {
+            if i >= headings.len() || headings[i] != required[i] {
+                errors.push("missing or mismatched required heading '${required[i]}'")
+            }
+            i = i + 1
+        }
+        return errors
+    }
+    let role = match fm_get(fm, "role") {
+        .Some(r) => std.text.ascii_lower_str(r),
+        .None => "",
+    }
+    let low_path = std.text.ascii_lower_str(norm)
+    if role == "architect" || low_path.contains("architect") {
+        let terms = ["bounded context", "domain", "seam", "non-goal"]
+        for term in terms {
+            if !has_heading_matching(headings, term) {
+                errors.push("architect contract missing heading covering '${term}'")
+            }
+        }
+    } else if role == "founder" || low_path.contains("founder") {
+        let terms = ["problem", "scope", "metric"]
+        for term in terms {
+            if !has_heading_matching(headings, term) {
+                errors.push("founder contract missing heading covering '${term}'")
+            }
+        }
+    } else if role == "pentest" || low_path.contains("pentest") {
+        let terms = ["scope", "threat", "finding", "remediation"]
+        for term in terms {
+            if !has_heading_matching(headings, term) {
+                errors.push("pentest contract missing heading covering '${term}'")
+            }
+        }
+    }
+    errors
+}

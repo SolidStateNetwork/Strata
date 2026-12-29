@@ -1,0 +1,262 @@
+namespace ssn_blueprint
+
+/// Parsed summary of a single `packages/*/package.blood` manifest.
+pub struct PackageInfo {
+    pub name: str,
+    pub rel_dir: str,
+    pub caps_raw: str,
+    pub caps: Vec<str>,
+    pub local_deps: Vec<str>,
+}
+
+/// Shared report type used by blueprint verification subcommands.
+pub struct CheckReport {
+    pub ok: bool,
+    pub errors: Vec<str>,
+    pub warnings: Vec<str>,
+}
+
+/// Escapes a string for compact JSON string literal output.
+pub fn json_esc(s: str) -> str {
+    let b = std.bytes.Bytes.new()
+    let i: u64 = 0
+    while i < s.len() {
+        let c = s.byte(i)
+        if c == 34u8 { b.push_str("\\\"") }
+        else if c == 92u8 { b.push_str("\\\\") }
+        else if c == 10u8 { b.push_str("\\n") }
+        else if c == 13u8 { b.push_str("\\r") }
+        else if c == 9u8 { b.push_str("\\t") }
+        else if c < 32u8 { b.push_str(" ") }
+        else { b.push_byte(c) }
+        i = i + 1
+    }
+    b.into_str_lossy()
+}
+
+/// Formats a byte slice as lowercase hexadecimal.
+pub fn bytes_to_hex(bytes: [u8]) -> str {
+    let hex = "0123456789abcdef"
+    let b = std.bytes.Bytes.new()
+    let i: u64 = 0
+    while i < bytes.len() {
+        let v = bytes[i].to_u64()
+        b.push_byte(hex.byte(v >> 4))
+        b.push_byte(hex.byte(v & 15u64))
+        i = i + 1
+    }
+    b.into_str_lossy()
+}
+
+/// Computes lowercase hex SHA-256 of UTF-8 text.
+pub fn sha256_hex(text: str) -> str {
+    let digest = std.crypto.sha256(text)
+    bytes_to_hex(digest)
+}
+
+/// Returns true if `s` has exact length `expected_len` and contains only ASCII hex digits.
+pub fn is_hex_len(s: str, expected_len: u64) -> bool {
+    if s.len() != expected_len {
+        return false
+    }
+    let i: u64 = 0
+    while i < s.len() {
+        if !std.text.is_ascii_hexdigit(s.byte(i)) {
+            return false
+        }
+        i = i + 1
+    }
+    true
+}
+
+/// Extracts all double-quoted string literals from a single line or slice.
+pub fn extract_quoted(raw: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let i: u64 = 0
+    while i < raw.len() {
+        if raw.byte(i) == 34u8 {
+            let start = i + 1
+            let j = start
+            while j < raw.len() && raw.byte(j) != 34u8 {
+                if raw.byte(j) == 92u8 && j + 1 < raw.len() {
+                    j = j + 2
+                } else {
+                    j = j + 1
+                }
+            }
+            if j < raw.len() {
+                out.push(ssn_common.slice_str(raw, start, j))
+                i = j + 1
+                continue
+            }
+        }
+        i = i + 1
+    }
+    out
+}
+
+/// Parses `toolchain: "..."` from `workspace.blood`.
+pub fn parse_workspace_toolchain(ws_text: str) -> str {
+    for line in ssn_common.split_lines_lf(ws_text) {
+        let t = std.text.trim(line)
+        if t.starts_with("toolchain:") {
+            let qs = extract_quoted(t)
+            if !qs.is_empty() { return qs[0].clone() }
+        }
+    }
+    ""
+}
+
+/// Parses `members: [ ... ]` from `workspace.blood`.
+pub fn parse_workspace_members(ws_text: str) -> Vec<str> {
+    let idx = std.text.find(ws_text, "members:") catch { std.NotFound {} => return [] }
+    let lb = std.text.find_from(ws_text, "[", idx) catch { std.NotFound {} => return [] }
+    let rb = std.text.find_from(ws_text, "]", lb) catch { std.NotFound {} => return [] }
+    extract_quoted(ssn_common.slice_str(ws_text, lb + 1, rb))
+}
+
+priv fn parse_caps_list(raw: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let lb = std.text.find(raw, "[") catch { std.NotFound {} => return out }
+    let rb = std.text.find_from(raw, "]", lb) catch { std.NotFound {} => return out }
+    let body = ssn_common.slice_str(raw, lb + 1, rb)
+    let start: u64 = 0
+    let i: u64 = 0
+    while i <= body.len() {
+        if i == body.len() || body.byte(i) == 44u8 {
+            let item = std.text.trim(ssn_common.slice_str(body, start, i))
+            if item.len() > 0 { out.push(item) }
+            start = i + 1
+        }
+        i = i + 1
+    }
+    out
+}
+
+/// Parses a `package.blood` manifest for name, caps, and local workspace deps.
+pub fn parse_package_info(text: str, rel_dir: str) -> PackageInfo {
+    let name = ssn_common.file_basename(rel_dir)
+    let caps_raw = ""
+    let caps: Vec<str> = []
+    let local_deps: Vec<str> = []
+    let depth: i64 = 0
+    let in_deps = false
+    for line in ssn_common.split_lines_lf(text) {
+        let t = std.text.trim(line)
+        if t.starts_with("//") || t.len() == 0 { continue }
+        if t.starts_with("deps:") {
+            in_deps = true
+        }
+        if t.starts_with("name:") && !in_deps && depth == 1i64 {
+            let qs = extract_quoted(t)
+            if !qs.is_empty() { name = qs[0].clone() }
+        } else if t.starts_with("caps:") && !in_deps && depth == 1i64 {
+            caps_raw = std.text.trim(ssn_common.slice_str(t, 5, t.len()))
+            caps = parse_caps_list(caps_raw)
+        } else if in_deps && t.contains("Dep {") && !t.contains("source: .Blood") {
+            let qs = extract_quoted(t)
+            if !qs.is_empty() { local_deps.push(qs[0].clone()) }
+        }
+        let j: u64 = 0
+        while j < t.len() {
+            let c = t.byte(j)
+            if c == 123u8 { depth = depth + 1i64 }
+            else if c == 125u8 { depth = depth - 1i64 }
+            j = j + 1
+        }
+        if in_deps && t.contains("]") && depth <= 1i64 {
+            in_deps = false
+        }
+    }
+    PackageInfo { name, rel_dir: rel_dir.clone(), caps_raw, caps, local_deps }
+}
+
+/// Checks `totalCreditsSpent` numeric parity against sum of `"credits"` entries in `assets/manifest.json`.
+pub fn check_manifest_credits_parity(raw: str) -> Option<str> {
+    let dup_errs = ssn_common.validate_json_no_duplicates(raw)
+    if !dup_errs.is_empty() {
+        return .Some("assets/manifest.json invalid JSON: ${dup_errs[0]}")
+    }
+    let total_opt: Option<f64> = parse_json_number_after(raw, "\"totalCreditsSpent\":")
+    let total = match total_opt {
+        .Some(v) => v,
+        .None => return .Some("assets/manifest.json missing numeric totalCreditsSpent"),
+    }
+    let sum = 0.0
+    let from: u64 = 0
+    while from < raw.len() {
+        let idx = std.text.find_from(raw, "\"credits\":", from) catch { std.NotFound {} => break }
+        if parse_json_number_at(raw, idx + 10) is .Some(v) {
+            sum = sum + v
+        }
+        from = idx + 10
+    }
+    let diff = if total >= sum { total - sum } else { sum - total }
+    if diff > 0.0001 {
+        return .Some("assets/manifest.json totalCreditsSpent (${total}) != sum of credits (${sum})")
+    }
+    .None
+}
+
+priv fn parse_json_number_after(raw: str, key: str) -> Option<f64> {
+    let idx = std.text.find(raw, key) catch { std.NotFound {} => return .None }
+    parse_json_number_at(raw, idx + key.len())
+}
+
+priv fn parse_json_number_at(raw: str, start_in: u64) -> Option<f64> {
+    let i = start_in
+    while i < raw.len() && (raw.byte(i) == 32u8 || raw.byte(i) == 9u8 || raw.byte(i) == 10u8 || raw.byte(i) == 13u8) {
+        i = i + 1
+    }
+    let neg = false
+    if i < raw.len() && raw.byte(i) == 45u8 {
+        neg = true
+        i = i + 1
+    }
+    let start = i
+    let val = 0.0
+    let seen_dot = false
+    let frac = 0.1
+    while i < raw.len() {
+        let c = raw.byte(i)
+        if std.text.is_ascii_digit(c) {
+            let d = (c - 48u8).to_f64()
+            if seen_dot {
+                val = val + d * frac
+                frac = frac * 0.1
+            } else {
+                val = val * 10.0 + d
+            }
+            i = i + 1
+        } else if c == 46u8 && !seen_dot {
+            seen_dot = true
+            i = i + 1
+        } else {
+            break
+        }
+    }
+    if i == start { return .None }
+    .Some(if neg { -val } else { val })
+}
+
+/// Formats a `CheckReport` as JSON string with trailing newline.
+pub fn format_check_json(cmd: str, r: CheckReport) -> str {
+    let ok_s = if r.ok { "true" } else { "false" }
+    let b = std.bytes.Bytes.new()
+    b.push_str("{\"cmd\":\"${json_esc(cmd)}\",\"ok\":${ok_s},\"errors\":[")
+    let i: u64 = 0
+    while i < r.errors.len() {
+        if i > 0 { b.push_byte(44u8) }
+        b.push_str("\"${json_esc(r.errors[i])}\"")
+        i = i + 1
+    }
+    b.push_str("],\"warnings\":[")
+    let j: u64 = 0
+    while j < r.warnings.len() {
+        if j > 0 { b.push_byte(44u8) }
+        b.push_str("\"${json_esc(r.warnings[j])}\"")
+        j = j + 1
+    }
+    b.push_str("]}\n")
+    b.into_str_lossy()
+}

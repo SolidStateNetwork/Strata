@@ -1,0 +1,213 @@
+namespace ssn_blueprint
+
+/// Loaded skill metadata for routing evaluation.
+pub struct SkillDoc {
+    pub name: str,
+    pub desc: str,
+    pub name_tokens: Vec<str>,
+    pub desc_tokens: Vec<str>,
+}
+
+/// Evaluation prompt mapping a realistic user query to its expected skill name.
+pub struct EvalPrompt {
+    pub query: str,
+    pub expected: str,
+}
+
+/// Result of running the 28-prompt BM25F + char n-gram routing benchmark.
+pub struct RoutingReport {
+    pub total: u64,
+    pub correct: u64,
+    pub wrong_loads: u64,
+    pub top1: f64,
+    pub errors: Vec<str>,
+}
+
+priv fn is_stopword(w: str) -> bool {
+    w == "the" || w == "and" || w == "for" || w == "with" || w == "that" || w == "this"
+        || w == "from" || w == "into" || w == "use" || w == "when" || w == "your" || w == "are"
+}
+
+priv fn tokenize(text: str) -> Vec<str> {
+    let low = std.text.ascii_lower_str(text)
+    let out: Vec<str> = []
+    let start: u64 = 0
+    let in_tok = false
+    let i: u64 = 0
+    while i <= low.len() {
+        let is_al = i < low.len() && (std.text.is_ascii_alnum(low.byte(i)) || low.byte(i) == 45u8)
+        if is_al && !in_tok {
+            start = i; in_tok = true
+        } else if !is_al && in_tok {
+            let tok = ssn_common.slice_str(low, start, i)
+            if tok.len() >= 2 && !is_stopword(tok) {
+                out.push(tok.clone())
+                if tok.contains("-") {
+                    let s2: u64 = 0
+                    let j: u64 = 0
+                    while j <= tok.len() {
+                        if j == tok.len() || tok.byte(j) == 45u8 {
+                            let part = ssn_common.slice_str(tok, s2, j)
+                            if part.len() >= 2 && !is_stopword(part) { out.push(part) }
+                            s2 = j + 1
+                        }
+                        j = j + 1
+                    }
+                }
+            }
+            in_tok = false
+        }
+        i = i + 1
+    }
+    out
+}
+
+priv fn count_tf(tokens: Vec<str>, term: str) -> f64 {
+    let c: f64 = 0.0
+    for t in tokens {
+        if t == term { c = c + 1.0 }
+    }
+    c
+}
+
+priv fn has_tok(tokens: Vec<str>, term: str) -> bool {
+    for t in tokens {
+        if t == term { return true }
+    }
+    false
+}
+
+priv fn char3_overlap(a: str, b: str) -> f64 {
+    let la = std.text.ascii_lower_str(a)
+    let lb = std.text.ascii_lower_str(b)
+    if la.len() < 3 || lb.len() < 3 { return 0.0 }
+    let hits: f64 = 0.0
+    let total: f64 = 0.0
+    let i: u64 = 0
+    while i + 3 <= la.len() {
+        let g = ssn_common.slice_str(la, i, i + 3)
+        if !g.contains(" ") {
+            total = total + 1.0
+            if lb.contains(g) { hits = hits + 1.0 }
+        }
+        i = i + 1
+    }
+    if total == 0.0 { 0.0 } else { hits / total }
+}
+
+/// Scores a query against all skills using BM25F (2x name boost) + character 3-gram overlap.
+pub fn pick_best_skill(skills: Vec<SkillDoc>, query: str) -> str {
+    let q_toks = tokenize(query)
+    let n_docs: f64 = skills.len().to_f64()
+    if n_docs == 0.0 { return "" }
+    let avg_dl: f64 = 0.0
+    for sk in skills {
+        avg_dl = avg_dl + (sk.name_tokens.len().to_f64() * 2.0) + sk.desc_tokens.len().to_f64()
+    }
+    avg_dl = avg_dl / n_docs
+    if avg_dl < 1.0 { avg_dl = 1.0 }
+    let best_name = ""
+    let best_score: f64 = -1.0
+    for sk in skills {
+        let dl: f64 = (sk.name_tokens.len().to_f64() * 2.0) + sk.desc_tokens.len().to_f64()
+        let score: f64 = 0.0
+        for qt in q_toks {
+            let name_tf = count_tf(sk.name_tokens, qt)
+            let desc_tf = count_tf(sk.desc_tokens, qt)
+            let tf: f64 = (name_tf * 1.5) + (desc_tf * 2.0)
+            if tf > 0.0 {
+                let df: f64 = 0.0
+                for other in skills {
+                    if has_tok(other.name_tokens, qt) || has_tok(other.desc_tokens, qt) {
+                        df = df + 1.0
+                    }
+                }
+                let idf: f64 = (n_docs + 1.0) / (df + 0.5)
+                let denom: f64 = tf + 1.2 * (0.25 + 0.75 * (dl / avg_dl))
+                score = score + (idf * (tf * 2.2) / denom)
+            }
+        }
+        let gram: f64 = char3_overlap(query, "${sk.name} ${sk.desc}")
+        let total: f64 = score + gram * 1.5
+        if total > best_score {
+            best_score = total
+            best_name = sk.name.clone()
+        }
+    }
+    best_name
+}
+
+/// 28-prompt routing benchmark corpus covering all 14 bundled Strata skills (2 prompts each).
+pub fn default_eval_corpus() -> Vec<EvalPrompt> {
+    [
+        EvalPrompt { query: "plan TDD refactor and repository seam audit", expected: "ssn-dev" },
+        EvalPrompt { query: "root-cause debugging and contract-first interface workflow", expected: "ssn-dev" },
+        EvalPrompt { query: "open GitHub pull request wait for CI and merge branch", expected: "ssn-ship" },
+        EvalPrompt { query: "end-to-end PR shipping workflow with branch cleanup", expected: "ssn-ship" },
+        EvalPrompt { query: "security audit diff vulnerability review and SHA pinning", expected: "ssn-security" },
+        EvalPrompt { query: "supply-chain lockfile dependencies and cryptography hygiene", expected: "ssn-security" },
+        EvalPrompt { query: "author 17-section DESIGN.md visual system color tokens", expected: "ssn-design" },
+        EvalPrompt { query: "validate typography scales elevation tokens in DESIGN.md", expected: "ssn-design" },
+        EvalPrompt { query: "author 12-section UX.md app shells and 4-state matrices", expected: "ssn-ux" },
+        EvalPrompt { query: "validate route graphs layout primitives and breakpoint reflow in UX.md", expected: "ssn-ux" },
+        EvalPrompt { query: "damped harmonic spring motion guidelines and reduced-motion animation", expected: "ssn-motion" },
+        EvalPrompt { query: "physics-based UI motion transitions and easing curves", expected: "ssn-motion" },
+        EvalPrompt { query: "headless visual audit layout screenshots and contrast verification", expected: "ssn-visual-audit" },
+        EvalPrompt { query: "multi-viewport UI screenshot verification and airgap guard", expected: "ssn-visual-audit" },
+        EvalPrompt { query: "offline loopback review annotation canvas and SVG architecture diagram", expected: "ssn-canvas" },
+        EvalPrompt { query: "zero-CDN interactive SVG diagram renderer for workspace", expected: "ssn-canvas" },
+        EvalPrompt { query: "author and synchronize technical GitHub README documentation", expected: "ssn-docs" },
+        EvalPrompt { query: "plain English README documentation with accurate commands and links", expected: "ssn-docs" },
+        EvalPrompt { query: "Blood v0.0.26 language syntax let mutability string interpolation and caps", expected: "blood-lang" },
+        EvalPrompt { query: "writing pure Blood packages modules linear structs and tests", expected: "blood-lang" },
+        EvalPrompt { query: "multi-OS Strata engine FUSE3 WinFsp mount and cloud sync drivers", expected: "strata-blood-multi-os" },
+        EvalPrompt { query: "Linux Wayland Windows D3D12 strata_engine strata_ui architecture", expected: "strata-blood-multi-os" },
+        EvalPrompt { query: "SVLT1 VaultCrypto OS keyring secret redaction zero-knowledge vault", expected: "strata-vault-security" },
+        EvalPrompt { query: "zero-knowledge encryption keyring credential storage in strata_vault", expected: "strata-vault-security" },
+        EvalPrompt { query: "manager devops-manager read-only audit report and generate TASK.md", expected: "strata-devops-manager" },
+        EvalPrompt { query: "run strata-devops-manager status audit and next worker task brief", expected: "strata-devops-manager" },
+        EvalPrompt { query: "Higgsfield desktop application icons tray glyphs and asset manifest credits", expected: "higgsfield-desktop-assets" },
+        EvalPrompt { query: "generate Nano Banana onboarding visuals within credit budget", expected: "higgsfield-desktop-assets" }
+    ]
+}
+
+/// Evaluates skill routing accuracy across all `.agents/skills/*/SKILL.md` files.
+pub fn run_eval_routing(root: str) -> RoutingReport needs { std.sys.Fs } {
+    let skills_dir = ssn_common.join_path(root, ".agents/skills")
+    let skills: Vec<SkillDoc> = []
+    let entries = std.sys.Fs.list(skills_dir) catch {
+        std.sys.IoError { .. } => {
+            return RoutingReport { total: 0u64, correct: 0u64, wrong_loads: 1u64, top1: 0.0, errors: ["missing .agents/skills"] }
+        }
+    }
+    for entry in entries {
+        let p = ssn_common.join_path(skills_dir, "${entry.name}/SKILL.md")
+        if ssn_common.read_text_safe(p) is .Some(raw) {
+            let fm = ssn_common.parse_frontmatter_strict(raw)
+            let name = ssn_common.fm_get(fm, "name").unwrap_or(entry.name.clone())
+            let desc = ssn_common.fm_get(fm, "description").unwrap_or("")
+            skills.push(SkillDoc {
+                name,
+                desc,
+                name_tokens: tokenize(name),
+                desc_tokens: tokenize(desc),
+            })
+        }
+    }
+    let corpus = default_eval_corpus()
+    let correct: u64 = 0
+    let wrong: u64 = 0
+    let errors: Vec<str> = []
+    for item in corpus {
+        let got = pick_best_skill(skills, item.query)
+        if got == item.expected {
+            correct = correct + 1
+        } else {
+            wrong = wrong + 1
+            errors.push("routing mismatch: expected '${item.expected}', got '${got}' for query '${item.query}'")
+        }
+    }
+    let total = corpus.len()
+    let top1 = if total == 0u64 { 0.0 } else { correct.to_f64() / total.to_f64() }
+    RoutingReport { total, correct, wrong_loads: wrong, top1, errors }
+}

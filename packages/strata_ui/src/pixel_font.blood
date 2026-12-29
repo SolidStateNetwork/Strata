@@ -1,0 +1,195 @@
+namespace strata_ui
+
+/// Pure-Blood RGBA8 software canvas used to export deterministic audit PNGs.
+pub struct Canvas {
+    pub w: u32,
+    pub h: u32,
+    pub pixels: Vec<u8>,
+}
+
+/// Allocates a canvas filled with an opaque RGB8 color.
+pub fn Canvas.new(w: u32, h: u32, r: u8, g: u8, b: u8) -> Canvas {
+    let total = w.to_u64() * h.to_u64() * 4u64
+    let pixels = Vec.with_capacity_u8(total)
+    let i: u64 = 0u64
+    let count = w.to_u64() * h.to_u64()
+    while i < count {
+        pixels.push(r)
+        pixels.push(g)
+        pixels.push(b)
+        pixels.push(255u8)
+        i = i + 1u64
+    }
+    Canvas { w, h, pixels }
+}
+
+/// Alpha-blends a single pixel inside bounds.
+pub fn Canvas.blend_px(mut c: Canvas, x: i32, y: i32, r: u8, g: u8, b: u8, a: u8) {
+    if x < 0i32 || y < 0i32 || x >= c.w.to_i32() || y >= c.h.to_i32() || a == 0u8 { return }
+    let idx = (y.to_u64() * c.w.to_u64() + x.to_u64()) * 4u64
+    if a == 255u8 {
+        c.pixels[idx] = r
+        c.pixels[idx + 1u64] = g
+        c.pixels[idx + 2u64] = b
+        c.pixels[idx + 3u64] = 255u8
+        return
+    }
+    let af = a.to_u32()
+    let inv = 255u32 - af
+    c.pixels[idx] = ((r.to_u32() * af + c.pixels[idx].to_u32() * inv) / 255u32).to_u8()
+    c.pixels[idx + 1u64] = ((g.to_u32() * af + c.pixels[idx + 1u64].to_u32() * inv) / 255u32).to_u8()
+    c.pixels[idx + 2u64] = ((b.to_u32() * af + c.pixels[idx + 2u64].to_u32() * inv) / 255u32).to_u8()
+    c.pixels[idx + 3u64] = 255u8
+}
+
+/// Draws a filled axis-aligned rectangle clipped to the canvas.
+pub fn Canvas.fill_rect(mut c: Canvas, x: i32, y: i32, w: i32, h: i32, r: u8, g: u8, b: u8, a: u8) {
+    let x0 = if x < 0i32 { 0i32 } else { x }
+    let y0 = if y < 0i32 { 0i32 } else { y }
+    let x1 = if x + w > c.w.to_i32() { c.w.to_i32() } else { x + w }
+    let y1 = if y + h > c.h.to_i32() { c.h.to_i32() } else { y + h }
+    let py = y0
+    while py < y1 {
+        let px = x0
+        while px < x1 {
+            c.blend_px(px, py, r, g, b, a)
+            px = px + 1i32
+        }
+        py = py + 1i32
+    }
+}
+
+/// Draws a filled rounded rectangle clipped to an optional clip rect.
+pub fn Canvas.fill_round_rect(
+    mut c: Canvas,
+    x: i32, y: i32, w: i32, h: i32, rad: i32,
+    r: u8, g: u8, b: u8, a: u8,
+) {
+    if w <= 0i32 || h <= 0i32 || a == 0u8 { return }
+    let max_rad = if w < h { w / 2i32 } else { h / 2i32 }
+    let cr = if rad > max_rad { max_rad } else if rad < 0i32 { 0i32 } else { rad }
+    if cr <= 1i32 {
+        c.fill_rect(x, y, w, h, r, g, b, a)
+        return
+    }
+    let cr2 = cr * cr
+    let x0 = if x < 0i32 { 0i32 } else { x }
+    let y0 = if y < 0i32 { 0i32 } else { y }
+    let x1 = if x + w > c.w.to_i32() { c.w.to_i32() } else { x + w }
+    let y1 = if y + h > c.h.to_i32() { c.h.to_i32() } else { y + h }
+    let py = y0
+    while py < y1 {
+        let dy = if py < y + cr { (y + cr) - py } else if py >= y + h - cr { py - (y + h - cr - 1i32) } else { 0i32 }
+        let px = x0
+        while px < x1 {
+            let dx = if px < x + cr { (x + cr) - px } else if px >= x + w - cr { px - (x + w - cr - 1i32) } else { 0i32 }
+            if dx == 0i32 || dy == 0i32 || dx * dx + dy * dy <= cr2 {
+                c.blend_px(px, py, r, g, b, a)
+            }
+            px = px + 1i32
+        }
+        py = py + 1i32
+    }
+}
+
+/// Draws a 1px rectangular outline.
+pub fn Canvas.stroke_rect(mut c: Canvas, x: i32, y: i32, w: i32, h: i32, r: u8, g: u8, b: u8, a: u8) {
+    c.fill_rect(x, y, w, 1i32, r, g, b, a)
+    c.fill_rect(x, y + h - 1i32, w, 1i32, r, g, b, a)
+    c.fill_rect(x, y, 1i32, h, r, g, b, a)
+    c.fill_rect(x + w - 1i32, y, 1i32, h, r, g, b, a)
+}
+
+/// Compact 5x7 bitmap glyph rows (5 bits per row, MSB left) for printable ASCII 32..=95.
+priv fn glyph_rows_upper(ch: u8) -> [u8; 7] {
+    match ch {
+        32u8 => [0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8],
+        33u8 => [4u8, 4u8, 4u8, 4u8, 4u8, 0u8, 4u8],
+        35u8 => [10u8, 31u8, 10u8, 10u8, 31u8, 10u8, 0u8],
+        36u8 => [4u8, 15u8, 20u8, 14u8, 5u8, 30u8, 4u8],
+        37u8 => [25u8, 26u8, 4u8, 4u8, 11u8, 19u8, 0u8],
+        38u8 => [12u8, 18u8, 20u8, 8u8, 21u8, 18u8, 13u8],
+        40u8 => [2u8, 4u8, 8u8, 8u8, 8u8, 4u8, 2u8],
+        41u8 => [8u8, 4u8, 2u8, 2u8, 2u8, 4u8, 8u8],
+        42u8 => [0u8, 4u8, 21u8, 14u8, 21u8, 4u8, 0u8],
+        43u8 => [0u8, 4u8, 4u8, 31u8, 4u8, 4u8, 0u8],
+        44u8 => [0u8, 0u8, 0u8, 0u8, 4u8, 4u8, 8u8],
+        45u8 => [0u8, 0u8, 0u8, 31u8, 0u8, 0u8, 0u8],
+        46u8 => [0u8, 0u8, 0u8, 0u8, 0u8, 12u8, 12u8],
+        47u8 => [1u8, 2u8, 2u8, 4u8, 8u8, 8u8, 16u8],
+        48u8 => [14u8, 17u8, 19u8, 21u8, 25u8, 17u8, 14u8],
+        49u8 => [4u8, 12u8, 4u8, 4u8, 4u8, 4u8, 14u8],
+        50u8 => [14u8, 17u8, 1u8, 6u8, 8u8, 16u8, 31u8],
+        51u8 => [30u8, 1u8, 1u8, 14u8, 1u8, 1u8, 30u8],
+        52u8 => [2u8, 6u8, 10u8, 18u8, 31u8, 2u8, 2u8],
+        53u8 => [31u8, 16u8, 30u8, 1u8, 1u8, 17u8, 14u8],
+        54u8 => [6u8, 8u8, 16u8, 30u8, 17u8, 17u8, 14u8],
+        55u8 => [31u8, 1u8, 2u8, 4u8, 8u8, 8u8, 8u8],
+        56u8 => [14u8, 17u8, 17u8, 14u8, 17u8, 17u8, 14u8],
+        57u8 => [14u8, 17u8, 17u8, 15u8, 1u8, 2u8, 12u8],
+        58u8 => [0u8, 12u8, 12u8, 0u8, 12u8, 12u8, 0u8],
+        59u8 => [0u8, 4u8, 4u8, 0u8, 4u8, 4u8, 8u8],
+        61u8 => [0u8, 0u8, 31u8, 0u8, 31u8, 0u8, 0u8],
+        62u8 => [16u8, 8u8, 4u8, 2u8, 4u8, 8u8, 16u8],
+        63u8 => [14u8, 17u8, 2u8, 4u8, 4u8, 0u8, 4u8],
+        65u8 => [14u8, 17u8, 17u8, 31u8, 17u8, 17u8, 17u8],
+        66u8 => [30u8, 17u8, 17u8, 30u8, 17u8, 17u8, 30u8],
+        67u8 => [14u8, 17u8, 16u8, 16u8, 16u8, 17u8, 14u8],
+        68u8 => [28u8, 18u8, 17u8, 17u8, 17u8, 18u8, 28u8],
+        69u8 => [31u8, 16u8, 16u8, 30u8, 16u8, 16u8, 31u8],
+        70u8 => [31u8, 16u8, 16u8, 30u8, 16u8, 16u8, 16u8],
+        71u8 => [14u8, 17u8, 16u8, 23u8, 17u8, 17u8, 15u8],
+        72u8 => [17u8, 17u8, 17u8, 31u8, 17u8, 17u8, 17u8],
+        73u8 => [14u8, 4u8, 4u8, 4u8, 4u8, 4u8, 14u8],
+        74u8 => [7u8, 2u8, 2u8, 2u8, 18u8, 18u8, 12u8],
+        75u8 => [17u8, 18u8, 20u8, 24u8, 20u8, 18u8, 17u8],
+        76u8 => [16u8, 16u8, 16u8, 16u8, 16u8, 16u8, 31u8],
+        77u8 => [17u8, 27u8, 21u8, 21u8, 17u8, 17u8, 17u8],
+        78u8 => [17u8, 25u8, 21u8, 19u8, 17u8, 17u8, 17u8],
+        79u8 => [14u8, 17u8, 17u8, 17u8, 17u8, 17u8, 14u8],
+        80u8 => [30u8, 17u8, 17u8, 30u8, 16u8, 16u8, 16u8],
+        81u8 => [14u8, 17u8, 17u8, 17u8, 21u8, 18u8, 13u8],
+        82u8 => [30u8, 17u8, 17u8, 30u8, 20u8, 18u8, 17u8],
+        83u8 => [15u8, 16u8, 16u8, 14u8, 1u8, 1u8, 30u8],
+        84u8 => [31u8, 4u8, 4u8, 4u8, 4u8, 4u8, 4u8],
+        85u8 => [17u8, 17u8, 17u8, 17u8, 17u8, 17u8, 14u8],
+        86u8 => [17u8, 17u8, 17u8, 17u8, 17u8, 10u8, 4u8],
+        87u8 => [17u8, 17u8, 17u8, 21u8, 21u8, 27u8, 17u8],
+        88u8 => [17u8, 17u8, 10u8, 4u8, 10u8, 17u8, 17u8],
+        89u8 => [17u8, 17u8, 10u8, 4u8, 4u8, 4u8, 4u8],
+        90u8 => [31u8, 1u8, 2u8, 4u8, 8u8, 16u8, 31u8],
+        91u8 => [14u8, 8u8, 8u8, 8u8, 8u8, 8u8, 14u8],
+        93u8 => [14u8, 2u8, 2u8, 2u8, 2u8, 2u8, 14u8],
+        95u8 => [0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 31u8],
+        124u8 => [4u8, 4u8, 4u8, 4u8, 4u8, 4u8, 4u8],
+        _ => [0u8, 14u8, 17u8, 17u8, 17u8, 14u8, 0u8],
+    }
+}
+
+/// Renders an ASCII string at `(x, y)` using integer pixel scale.
+pub fn Canvas.draw_text(mut c: Canvas, x: i32, y: i32, text: str, scale: i32, r: u8, g: u8, b: u8) {
+    let sc = if scale < 1i32 { 1i32 } else { scale }
+    let n = std.text.len(text)
+    let cx = x
+    let i: u64 = 0u64
+    while i < n {
+        let raw = std.text.byte(text, i)
+        let up = if raw >= 97u8 && raw <= 122u8 { raw - 32u8 } else { raw }
+        let rows = glyph_rows_upper(up)
+        let row: u64 = 0u64
+        while row < 7u64 {
+            let bits = rows[row]
+            let col: u64 = 0u64
+            while col < 5u64 {
+                let mask = (1u8 << (4u8 - col.to_u8()))
+                if (bits & mask) != 0u8 {
+                    c.fill_rect(cx + col.to_i32() * sc, y + row.to_i32() * sc, sc, sc, r, g, b, 255u8)
+                }
+                col = col + 1u64
+            }
+            row = row + 1u64
+        }
+        cx = cx + 6i32 * sc
+        i = i + 1u64
+    }
+}

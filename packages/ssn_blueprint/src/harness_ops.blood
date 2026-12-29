@@ -1,0 +1,201 @@
+namespace ssn_blueprint
+
+priv struct ReceiptEntry {
+    path: str,
+    sha256: str,
+}
+
+priv fn write_file_mkparent(root: str, rel: str, content: str) -> Result<(), str> needs { std.sys.Fs } {
+    let full = ssn_common.join_path(root, rel)
+    let dir = ssn_common.file_dirname(full)
+    if dir.len() > 0 && dir != "." {
+        std.sys.Fs.make_dir_all(dir) catch {
+            std.sys.IoError { kind, path } => return .Err("mkdir failed for ${path}: ${kind.message()}")
+        }
+    }
+    std.sys.Fs.write_atomic(full, content) catch {
+        std.sys.IoError { kind, path } => return .Err("write failed for ${path}: ${kind.message()}")
+    }
+    .Ok(())
+}
+
+priv fn run_cmd_ok(prog: str, args: Vec<str>, cwd: str) -> Option<str> needs { std.sys.Process } {
+    let cmd = std.sys.command(prog)
+    cmd.args = args.clone()
+    cmd.cwd = cwd.clone()
+    cmd.timeout_ns = 10_000_000_000u64
+    let out = std.sys.Process.run(cmd) catch {
+        std.sys.IoError { .. } | std.sys.Nonzero { .. } => return .None
+    }
+    .Some(std.text.trim(out.stdout))
+}
+
+priv fn mirror_skill_md(raw: str) -> str {
+    let fm = ssn_common.parse_frontmatter_strict(raw)
+    if ssn_common.fm_get(fm, "invocation").unwrap_or("") == "user"
+        && !raw.contains("disable-model-invocation: true")
+    {
+        if (try std.text.find(raw, "\n---")) is .Ok(idx) {
+            let head = ssn_common.slice_str(raw, 0, idx)
+            let tail = ssn_common.slice_str(raw, idx, raw.len())
+            return "${head}\ndisable-model-invocation: true${tail}"
+        }
+    }
+    raw.clone()
+}
+
+priv fn write_install_state(root: str, entries: Vec<ReceiptEntry>) -> Result<(), str> needs { std.sys.Fs } {
+    let b = std.bytes.Bytes.new()
+    b.push_str("{\n  \"schema\": 1,\n  \"files\": [\n")
+    let i: u64 = 0
+    while i < entries.len() {
+        let e = entries[i]
+        let comma = if i + 1 < entries.len() { "," } else { "" }
+        b.push_str("    {\"path\": \"${json_esc(e.path)}\", \"sha256\": \"${e.sha256}\"}${comma}\n")
+        i = i + 1
+    }
+    b.push_str("  ]\n}\n")
+    write_file_mkparent(root, ".agents/install-state.json", b.into_str_lossy())
+}
+
+/// Executes `ssn-blueprint init`: seeds env files, configures git hooks, projects subagents/stack, mirrors skills.
+pub fn run_init(root: str) -> CheckReport needs { std.sys.Fs, std.sys.Process } {
+    let errors: Vec<str> = []
+    let warnings: Vec<str> = []
+    let receipts: Vec<ReceiptEntry> = []
+    let env_ex = ssn_common.join_path(root, ".env.example")
+    if !(std.sys.Fs.exists(env_ex) catch { std.sys.IoError { .. } => false }) {
+        let content = "# Strata local environment overrides (never commit real secrets)\nSSN_MODE=build\n"
+        if write_file_mkparent(root, ".env.example", content) is .Err(e) { errors.push(e) }
+    }
+    let env_local = ssn_common.join_path(root, ".env")
+    if !(std.sys.Fs.exists(env_local) catch { std.sys.IoError { .. } => false }) {
+        let content = "# Local non-secret SSN configuration\nSSN_MODE=build\n"
+        if write_file_mkparent(root, ".env", content) is .Err(e) { errors.push(e) }
+    }
+    let _ = run_cmd_ok("git", ["config", "core.hooksPath", ".githooks"], root)
+
+    let stack_raw = ssn_common.read_text_safe(ssn_common.join_path(root, ".agents/stacks/blood.md")).unwrap_or("")
+    let stack_targets: Vec<str> = [
+        ".claude/rules/ssn-blood-stack.md",
+        ".codex/rules/ssn-blood-stack.md",
+        ".opencode/rules/ssn-blood-stack.md",
+        ".antigravity/rules/ssn-blood-stack.md",
+        ".cursor/rules/ssn-blood-stack.mdc",
+        ".github/instructions/ssn-blood-stack.instructions.md"
+    ]
+    if stack_raw.len() > 0 {
+        for rel in stack_targets {
+            if write_file_mkparent(root, rel, stack_raw) is .Ok(_) {
+                receipts.push(ReceiptEntry { path: rel.clone(), sha256: sha256_hex(stack_raw) })
+            } else {
+                errors.push("failed writing projected stack file: ${rel}")
+            }
+        }
+    }
+
+    let ag_dir = ssn_common.join_path(root, ".agents/agents")
+    let ag_entries = std.sys.Fs.list(ag_dir) catch { std.sys.IoError { .. } => [] }
+    let harnesses: Vec<str> = [".claude/agents", ".codex/agents", ".opencode/agents", ".antigravity/agents", ".cursor/agents", ".github/agents"]
+    for ae in ag_entries {
+        if ae.name.starts_with("ssn-") && ae.name.ends_with(".md") {
+            let src = ssn_common.read_text_safe(ssn_common.join_path(ag_dir, ae.name)).unwrap_or("")
+            if src.len() > 0 {
+                for hd in harnesses {
+                    let rel = "${hd}/${ae.name}"
+                    if write_file_mkparent(root, rel, src) is .Ok(_) {
+                        receipts.push(ReceiptEntry { path: rel, sha256: sha256_hex(src) })
+                    }
+                }
+            }
+        }
+    }
+
+    let sk_dir = ssn_common.join_path(root, ".agents/skills")
+    let sk_entries = std.sys.Fs.list(sk_dir) catch { std.sys.IoError { .. } => [] }
+    for se in sk_entries {
+        let s_rel = ".agents/skills/${se.name}/SKILL.md"
+        if ssn_common.read_text_safe(ssn_common.join_path(root, s_rel)) is .Some(raw) {
+            let mirrored = mirror_skill_md(raw)
+            let dst = ".claude/skills/${se.name}/SKILL.md"
+            if write_file_mkparent(root, dst, mirrored) is .Ok(_) {
+                receipts.push(ReceiptEntry { path: dst, sha256: sha256_hex(mirrored) })
+            }
+        }
+    }
+    if write_install_state(root, receipts) is .Err(e) {
+        errors.push(e)
+    }
+    CheckReport { ok: errors.is_empty(), errors, warnings }
+}
+
+priv fn parse_install_receipts(raw: str) -> Vec<ReceiptEntry> {
+    let out: Vec<ReceiptEntry> = []
+    for line in ssn_common.split_lines_lf(raw) {
+        if line.contains("\"path\"") && line.contains("\"sha256\"") {
+            let qs = extract_quoted(line)
+            if qs.len() >= 4 {
+                out.push(ReceiptEntry { path: qs[1].clone(), sha256: qs[3].clone() })
+            }
+        }
+    }
+    out
+}
+
+/// 100% read-only diagnostics checking toolchain, git hooks, configs, lockfile, and install-state drift.
+pub fn run_doctor(root: str) -> CheckReport needs { std.sys.Fs, std.sys.Process } {
+    let errors: Vec<str> = []
+    let warnings: Vec<str> = []
+    if run_cmd_ok("git", ["--version"], root) is .None {
+        errors.push("git not found on PATH")
+    }
+    if run_cmd_ok("clang", ["--version"], root) is .None && run_cmd_ok("clang-23", ["--version"], root) is .None {
+        warnings.push("clang not found on PATH (check BLOOD_CC)")
+    }
+    let hooks_path = run_cmd_ok("git", ["config", "--get", "core.hooksPath"], root).unwrap_or("")
+    if hooks_path != ".githooks" {
+        warnings.push("git core.hooksPath is '${hooks_path}' (expected '.githooks'; run ./ssn init)")
+    }
+    if !(std.sys.Fs.exists(ssn_common.join_path(root, "workspace.blood")) catch { std.sys.IoError { .. } => false }) {
+        errors.push("missing workspace.blood")
+    }
+    if !(std.sys.Fs.exists(ssn_common.join_path(root, "package.lock")) catch { std.sys.IoError { .. } => false }) {
+        errors.push("missing package.lock")
+    }
+    for e in check_json_configs(root) { errors.push(e.clone()) }
+    let state_p = ssn_common.join_path(root, ".agents/install-state.json")
+    if ssn_common.read_text_safe(state_p) is .Some(raw) {
+        let receipts = parse_install_receipts(raw)
+        for r in receipts {
+            match ssn_common.read_text_safe(ssn_common.join_path(root, r.path)) {
+                .None => warnings.push("install-state drift (missing): ${r.path}"),
+                .Some(content) => {
+                    if sha256_hex(content) != r.sha256 {
+                        warnings.push("install-state drift (modified): ${r.path}")
+                    }
+                }
+            }
+        }
+    }
+    CheckReport { ok: errors.is_empty(), errors, warnings }
+}
+
+/// Removes generated harness projections and skill mirrors while preserving canonical `.agents/**` and `LICENSE`.
+pub fn run_clean(root: str) -> CheckReport needs { std.sys.Fs } {
+    let errors: Vec<str> = []
+    let warnings: Vec<str> = []
+    let state_p = ssn_common.join_path(root, ".agents/install-state.json")
+    if ssn_common.read_text_safe(state_p) is .Some(raw) {
+        for r in parse_install_receipts(raw) {
+            if r.path.starts_with(".agents/") || r.path == "LICENSE" {
+                warnings.push("refused to delete protected path: ${r.path}")
+                continue
+            }
+            let _ = try std.sys.Fs.remove(ssn_common.join_path(root, r.path))
+        }
+        let _ = try std.sys.Fs.remove(state_p)
+    }
+    let _ = try std.sys.Fs.remove_tree(ssn_common.join_path(root, ".claude/skills"))
+    let _ = try std.sys.Fs.remove_tree(ssn_common.join_path(root, ".cursor/skills"))
+    CheckReport { ok: errors.is_empty(), errors, warnings }
+}

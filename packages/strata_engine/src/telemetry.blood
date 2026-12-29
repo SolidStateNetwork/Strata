@@ -1,0 +1,156 @@
+namespace strata_engine
+
+/// Minimum interval between emitted telemetry snapshots (100 ms).
+pub const TELEMETRY_MIN_WINDOW_MS: u64 = 100u64
+
+/// Number of rolling bandwidth history slots retained in each snapshot.
+pub const BANDWIDTH_HISTORY_SLOTS: u64 = 12u64
+
+/// One bandwidth rate sample in bytes per second.
+@derive(std.Eq, std.Show, Copy)
+pub struct BandwidthSample {
+    pub ts_ms: u64,
+    pub up_bps: u64,
+    pub down_bps: u64,
+}
+
+/// Throttled telemetry snapshot paired with a rolling 12-slot bandwidth history.
+@derive(std.Eq)
+pub struct TelemetrySnapshot {
+    pub telemetry: strata_core.EngineTelemetry,
+    pub history: [BandwidthSample; 12],
+    pub history_len: u64,
+    pub last_emit_ms: u64,
+}
+
+/// Windowed telemetry aggregator enforcing `>= 100ms` emit spacing.
+pub struct TelemetryThrottle {
+    priv min_window_ms: u64,
+    priv has_emitted: bool,
+    priv last_emit_ms: u64,
+    priv accum_up_bytes: u64,
+    priv accum_down_bytes: u64,
+    priv history: [BandwidthSample; 12],
+    priv history_len: u64,
+}
+
+priv fn zero_sample() -> BandwidthSample {
+    BandwidthSample { ts_ms: 0u64, up_bps: 0u64, down_bps: 0u64 }
+}
+
+/// Creates a new `TelemetryThrottle`, clamping `min_window_ms` to at least `100ms`.
+pub fn TelemetryThrottle.new(min_window_ms: u64) -> TelemetryThrottle {
+    let clamped: u64 = if min_window_ms < TELEMETRY_MIN_WINDOW_MS {
+        TELEMETRY_MIN_WINDOW_MS
+    } else {
+        min_window_ms
+    }
+    TelemetryThrottle {
+        min_window_ms: clamped,
+        has_emitted: false,
+        last_emit_ms: 0u64,
+        accum_up_bytes: 0u64,
+        accum_down_bytes: 0u64,
+        history: [zero_sample(); 12],
+        history_len: 0u64,
+    }
+}
+
+/// Creates a throttle with the default `100ms` window.
+pub fn TelemetryThrottle.default() -> TelemetryThrottle {
+    TelemetryThrottle.new(TELEMETRY_MIN_WINDOW_MS)
+}
+
+/// Accumulates transferred bytes into the current throttle window.
+pub fn TelemetryThrottle.record_transfer(t: TelemetryThrottle, up_bytes: u64, down_bytes: u64) -> TelemetryThrottle {
+    TelemetryThrottle {
+        min_window_ms: t.min_window_ms,
+        has_emitted: t.has_emitted,
+        last_emit_ms: t.last_emit_ms,
+        accum_up_bytes: t.accum_up_bytes + up_bytes,
+        accum_down_bytes: t.accum_down_bytes + down_bytes,
+        history: t.history,
+        history_len: t.history_len,
+    }
+}
+
+priv fn push_history(hist: [BandwidthSample; 12], hist_len: u64, sample: BandwidthSample) -> ([BandwidthSample; 12], u64) {
+    let out: [BandwidthSample; 12] = hist
+    if hist_len < BANDWIDTH_HISTORY_SLOTS {
+        out[hist_len] = sample
+        return (out, hist_len + 1u64)
+    }
+    let i: u64 = 1u64
+    while i < BANDWIDTH_HISTORY_SLOTS {
+        out[i - 1u64] = out[i]
+        i += 1u64
+    }
+    out[BANDWIDTH_HISTORY_SLOTS - 1u64] = sample
+    (out, BANDWIDTH_HISTORY_SLOTS)
+}
+
+priv fn compute_bps(bytes: u64, elapsed_ms: u64) -> u64 {
+    let denom: u64 = if elapsed_ms == 0u64 { 1000u64 } else { elapsed_ms }
+    (bytes.saturating_mul(1000u64)) / denom
+}
+
+/// Emits a new `TelemetrySnapshot` if the throttle window has elapsed (or on the first call).
+pub fn TelemetryThrottle.maybe_emit(
+    t: TelemetryThrottle,
+    now_ms: u64,
+    connected_remotes: u32,
+    active_transfers: u32,
+    pending_conflicts: u32,
+    cache_used_bytes: u64,
+    cache_limit_bytes: u64,
+) -> (TelemetryThrottle, Option<TelemetrySnapshot>) {
+    if t.has_emitted {
+        let elapsed: u64 = if now_ms >= t.last_emit_ms { now_ms - t.last_emit_ms } else { 0u64 }
+        if elapsed < t.min_window_ms {
+            return (t.clone(), .None)
+        }
+    }
+    let elapsed_ms: u64 = if t.has_emitted && now_ms > t.last_emit_ms {
+        now_ms - t.last_emit_ms
+    } else {
+        t.min_window_ms
+    }
+    let up_bps: u64 = compute_bps(t.accum_up_bytes, elapsed_ms)
+    let down_bps: u64 = compute_bps(t.accum_down_bytes, elapsed_ms)
+    let sample: BandwidthSample = BandwidthSample { ts_ms: now_ms, up_bps, down_bps }
+    let (next_hist, next_len) = push_history(t.history, t.history_len, sample)
+    let snap: TelemetrySnapshot = TelemetrySnapshot {
+        telemetry: strata_core.EngineTelemetry {
+            connected_remotes,
+            active_transfers,
+            pending_conflicts,
+            bytes_up_per_sec: up_bps,
+            bytes_down_per_sec: down_bps,
+            cache_used_bytes,
+            cache_limit_bytes,
+        },
+        history: next_hist,
+        history_len: next_len,
+        last_emit_ms: now_ms,
+    }
+    let next_t: TelemetryThrottle = TelemetryThrottle {
+        min_window_ms: t.min_window_ms,
+        has_emitted: true,
+        last_emit_ms: now_ms,
+        accum_up_bytes: 0u64,
+        accum_down_bytes: 0u64,
+        history: next_hist,
+        history_len: next_len,
+    }
+    (next_t, .Some(snap))
+}
+
+/// Returns the number of bandwidth samples currently retained (up to `12`).
+pub fn TelemetryThrottle.sample_count(t: TelemetryThrottle) -> u64 {
+    t.history_len
+}
+
+/// Returns the configured minimum emission window in milliseconds.
+pub fn TelemetryThrottle.window_ms(t: TelemetryThrottle) -> u64 {
+    t.min_window_ms
+}

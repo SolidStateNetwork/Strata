@@ -1,0 +1,10 @@
+Package {
+    name: "ssn_blueprint"
+    version: "0.1.0"
+    src: "src"
+    entry: "ssn_blueprint.main"
+    caps: [.Fs, .Env, .Clock, .Stdio, .Process]
+    deps: [
+        Dep { name: "ssn_common", caps: [.Fs, .Env, .Clock] }
+    ]
+}

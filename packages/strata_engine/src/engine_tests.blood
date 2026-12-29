@@ -1,0 +1,251 @@
+namespace strata_engine
+
+priv fn test_remote_cfg(id: str) -> strata_core.RemoteConfig {
+    strata_core.RemoteConfig {
+        id: id.clone(),
+        name: "Test Remote",
+        kind: strata_core.ProviderKind.S3,
+        endpoint: "https://example.invalid",
+        root_path: "",
+        storage_mode: strata_core.StorageMode.Hybrid,
+        mirror_direction: strata_core.MirrorDirection.Bidirectional,
+        vfs_cache_mode: strata_core.VfsCacheMode.Writes,
+        encrypted: true,
+        mount_point: .None,
+        soft_archive: true,
+    }
+}
+
+priv fn test_vault_session() -> VaultSession {
+    VaultSession {
+        key: [7u8; 32],
+        encrypt_names: true,
+        salt: [3u8; 16],
+        base_nonce: [9u8; 12],
+        chunk_size: strata_vault.SVLT1_DEFAULT_CHUNK_SIZE,
+    }
+}
+
+priv fn assert_state_db_crud(db_path: str) needs { std.sys.Fs } fails { EngineError } {
+    let db: StateDb = StateDb.open(db_path)?
+    let ok: bool = true
+    let res: Result<(), EngineError> = try {
+        db.upsert_snapshot(SnapshotRecord {
+            remote_id: "r1", rel_path: "docs/a.txt", size_bytes: 12u64,
+            mtime_unix: 100i64, sha256_hex: "abc", is_dir: false,
+        })?
+        assert db.get_snapshot("r1", "docs/a.txt")? is .Some(_)
+        assert db.list_snapshots("r1")?.len() == 1u64
+        db.upsert_vfs_block(VfsBlockRecord {
+            remote_id: "r1", rel_path: "docs/a.txt", block_index: 0u64,
+            size_bytes: 64u64, pinned: false, last_access_unix: 10i64, data_path: "/tmp/blk0",
+        })?
+        assert db.total_vfs_bytes()? == 64u64
+        db.upsert_conflict(ConflictRecord {
+            id: "c1", remote_id: "r1", rel_path: "docs/a.txt",
+            local_mtime: 110i64, remote_mtime: 120i64, local_size: 10u64, remote_size: 15u64, status: "pending",
+        })?
+        assert db.list_conflicts("r1")?.len() == 1u64
+        db.resolve_conflict("c1", "keep_local")?
+        assert db.list_conflicts("r1")?[0u64].status == "keep_local"
+        db.append_log(200i64, "error", "r1", "auth failed with Bearer sk-secret-token-123456")?
+        let logs: Vec<strata_core.ActivityLogEntry> = db.list_logs(10u64)?
+        assert logs.len() == 1u64
+        assert !std.text.contains(logs[0u64].message, "sk-secret-token-123456")
+        assert std.text.contains(logs[0u64].message, "<REDACTED>")
+        db.delete_snapshot("r1", "docs/a.txt")?
+        assert db.get_snapshot("r1", "docs/a.txt")? is .None
+        .Ok(())
+    } catch { e => .Err(e) }
+    StateDb.close(move db)
+    let _ = ok
+    match res {
+        .Ok(()) => (),
+        .Err(e) => fail e,
+    }
+}
+
+test "state_db WAL CRUD and secret-redacted activity logs" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs } {
+        let tmp: std.test.TempDir = std.test.TempDir.with_prefix("strata-db-")?
+        let db_path: str = "${tmp.path()}/state.db"
+        let res: Result<(), EngineError> = try { assert_state_db_crud(db_path)?; .Ok(()) } catch { e => .Err(e) }
+        tmp.close_quiet()
+        match res {
+            .Ok(()) => (),
+            .Err(e) => fail e,
+        }
+    }
+}
+
+priv fn run_vault_bisync_case(local_dir: str) needs { std.sys.Fs, strata_vault.VaultCrypto } fails { EngineError } {
+    std.sys.Fs.make_dir_all(local_dir) catch { _ => fail EngineError.Io { detail: "mkdir failed" } }
+    let db: StateDb = StateDb.open_memory()?
+    let store: strata_providers.MemCloudStore = strata_providers.MemCloudStore.new_default()
+    let vault: VaultSession = test_vault_session()
+    let remote: strata_core.RemoteConfig = test_remote_cfg("vault-r1")
+    let ignores: Vec<str> = strata_core.default_ignore_patterns()
+    let res: Result<(), EngineError> = try {
+        write_local_file(join_path(local_dir, "notes.txt"), "hello vault")?
+        write_local_file(join_path(local_dir, "scratch.tmp"), "ignore me")?
+        let r1: SyncOutcome = provide { strata_providers.MemoryBackend(store) } {
+            reconcile_remote(mut db, remote, local_dir, ignores.view_of(), .Some(vault.clone()), 1000i64)?
+        }
+        assert r1.uploaded == 1u64
+        assert store.entry_count() == 1u64
+        let remote_objs: Vec<strata_providers.RemoteObject> = provide { strata_providers.MemoryBackend(store) } {
+            strata_providers.CloudBackend.list_objects("") catch { _ => fail EngineError.Provider { detail: "list" } }
+        }
+        assert remote_objs[0u64].path != "notes.txt"
+        let raw_ct: Vec<u8> = provide { strata_providers.MemoryBackend(store) } {
+            strata_providers.CloudBackend.read_range(remote_objs[0u64].path, strata_providers.ByteRange { start: 0u64, end_inclusive: remote_objs[0u64].size_bytes - 1u64 }) catch { _ => fail EngineError.Provider { detail: "read" } }
+        }
+        assert !std.text.contains(std.text.from_utf8_lossy(raw_ct.view_of()), "hello vault")
+        let enc_path: str = encode_remote_path("remote_only.txt", .Some(vault.clone()))?
+        let enc_bytes: Vec<u8> = strata_vault.seal_vault_bytes_with_salt(vault.key, vault.salt, vault.base_nonce, vault.chunk_size, "from cloud") catch { _ => fail EngineError.Vault { detail: "seal" } }
+        store.seed_file(enc_path, enc_bytes.view_of())
+        let r2: SyncOutcome = provide { strata_providers.MemoryBackend(store) } {
+            reconcile_remote(mut db, remote, local_dir, ignores.view_of(), .Some(vault.clone()), 1010i64)?
+        }
+        assert r2.downloaded == 1u64
+        assert std.text.from_utf8_lossy(read_local_file(join_path(local_dir, "remote_only.txt"))?.view_of()) == "from cloud"
+        write_local_file(join_path(local_dir, "notes.txt"), "local edit")?
+        let rem_edit: Vec<u8> = strata_vault.seal_vault_bytes_with_salt(vault.key, vault.salt, vault.base_nonce, vault.chunk_size, "remote edit!") catch { _ => fail EngineError.Vault { detail: "seal2" } }
+        store.seed_file(remote_objs[0u64].path, rem_edit.view_of())
+        let r3: SyncOutcome = provide { strata_providers.MemoryBackend(store) } {
+            reconcile_remote(mut db, remote, local_dir, ignores.view_of(), .Some(vault.clone()), 1020i64)?
+        }
+        assert r3.conflicts == 1u64
+        assert db.list_conflicts("vault-r1")?.len() == 1u64
+        remove_if_exists(join_path(local_dir, "remote_only.txt"))?
+        let r4: SyncOutcome = provide { strata_providers.MemoryBackend(store) } {
+            reconcile_remote(mut db, remote, local_dir, ignores.view_of(), .Some(vault.clone()), 1030i64)?
+        }
+        assert r4.archived_remote == 1u64
+        .Ok(())
+    } catch { e => .Err(e) }
+    StateDb.close(move db)
+    store.close()
+    match res {
+        .Ok(()) => (),
+        .Err(e) => fail e,
+    }
+}
+
+test "zero-knowledge SVLT1 vault 2-way bisync upload download conflict soft-archive" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, strata_vault.VaultCrypto.PureBlood, strata_vault.Keyring.Memory } {
+        let tmp: std.test.TempDir = std.test.TempDir.with_prefix("strata-sync-")?
+        let local_dir: str = "${tmp.path()}/local"
+        let res: Result<(), EngineError> = try { run_vault_bisync_case(local_dir)?; .Ok(()) } catch { e => .Err(e) }
+        tmp.close_quiet()
+        match res {
+            .Ok(()) => (),
+            .Err(e) => fail e,
+        }
+    }
+}
+
+priv fn run_vfs_cache_case(cache_dir: str) needs { std.sys.Fs, strata_vault.VaultCrypto } fails { EngineError } {
+    let db: StateDb = StateDb.open_memory()?
+    let store: strata_providers.MemCloudStore = strata_providers.MemCloudStore.new_default()
+    let cfg: VfsCacheConfig = VfsCacheConfig { mode: strata_core.VfsCacheMode.Writes, quota_bytes: 12u64, block_size: 8u64 }
+    let res: Result<(), EngineError> = try {
+        provide { strata_providers.MemoryBackend(store) } {
+            store.seed_file("pin/keep.bin", "0123456789abcdef")
+            store.seed_file("temp/drop.bin", "AAAABBBBCCCCDDDD")
+            let _ = pin_folder_offline(mut db, cache_dir, "r1", "pin/", cfg, .None, 10i64)?
+            let part: Vec<u8> = read_cached_range(mut db, cache_dir, "r1", "temp/drop.bin", 4u64, 8u64, cfg, .None, 20i64)?
+            assert std.text.from_utf8_lossy(part.view_of()) == "BBBBCCCC"
+        }
+        assert cache_usage_bytes(mut db)? == 32u64
+        assert evict_lru_to_quota(mut db, 16u64)? == 16u64
+        assert cache_usage_bytes(mut db)? == 16u64
+        assert db.get_vfs_block("r1", "pin/keep.bin", 0u64)? is .Some(_)
+        assert db.get_vfs_block("r1", "temp/drop.bin", 0u64)? is .None
+        assert unpin_folder(mut db, "r1", "pin/")? == 2u64
+        assert purge_remote_cache(mut db, "r1")? == 16u64
+        assert cache_usage_bytes(mut db)? == 0u64
+        .Ok(())
+    } catch { e => .Err(e) }
+    StateDb.close(move db)
+    store.close()
+    match res {
+        .Ok(()) => (),
+        .Err(e) => fail e,
+    }
+}
+
+test "hybrid smart pinning sparse VFS cache LRU eviction and purge" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, strata_vault.VaultCrypto.PureBlood } {
+        let tmp: std.test.TempDir = std.test.TempDir.with_prefix("strata-vfs-")?
+        let cache_dir: str = "${tmp.path()}/cache"
+        let res: Result<(), EngineError> = try { run_vfs_cache_case(cache_dir)?; .Ok(()) } catch { e => .Err(e) }
+        tmp.close_quiet()
+        match res {
+            .Ok(()) => (),
+            .Err(e) => fail e,
+        }
+    }
+}
+
+test "telemetry throttle 100ms window and 1500ms event coalescing" {
+    let t0: TelemetryThrottle = TelemetryThrottle.new(10u64)
+    assert t0.window_ms() == 100u64
+    let (t1, s1) = t0.record_transfer(100u64, 200u64).maybe_emit(1000u64, 1u32, 2u32, 0u32, 50u64, 100u64)
+    assert s1 is .Some(_)
+    let (t2, s2) = t1.record_transfer(50u64, 50u64).maybe_emit(1050u64, 1u32, 2u32, 0u32, 50u64, 100u64)
+    assert s2 is .None
+    let (t3, s3) = t2.maybe_emit(1100u64, 1u32, 1u32, 0u32, 50u64, 100u64)
+    assert s3 is .Some(_)
+    assert t3.sample_count() == 2u64
+    let tc: TelemetryThrottle = t3
+    let i: u64 = 0u64
+    while i < 15u64 {
+        let (nt, _) = tc.maybe_emit(1200u64 + i * 100u64, 1u32, 0u32, 0u32, 0u64, 100u64)
+        tc = nt
+        i += 1u64
+    }
+    assert tc.sample_count() == 12u64
+    let raw: Vec<RawFsEvent> = [
+        RawFsEvent { rel_path: "a.txt", kind: .Create, ts_ms: 100u64 },
+        RawFsEvent { rel_path: "a.txt", kind: .Modify, ts_ms: 200u64 },
+        RawFsEvent { rel_path: "b.txt", kind: .Create, ts_ms: 100u64 },
+        RawFsEvent { rel_path: "b.txt", kind: .Delete, ts_ms: 300u64 },
+        RawFsEvent { rel_path: "c.txt", kind: .Modify, ts_ms: 1000u64 },
+    ]
+    assert coalesce_events(raw.view_of(), COALESCE_QUIET_MS, 1600u64).len() == 0u64
+    let ready: Vec<CoalescedEvent> = coalesce_events(raw.view_of(), COALESCE_QUIET_MS, 1750u64)
+    assert ready.len() == 1u64
+    assert ready[0u64].rel_path == "a.txt"
+    assert ready[0u64].kind is .Create
+}
+
+test "mount driver memory simulation, live preflight probe, and pkg/watch smoke" {
+    let mstore: MemMountStore = MemMountStore.new(true)
+    let mres: Result<(), EngineError> = try {
+        provide { MountDriver.Memory(mstore) } {
+            assert MountDriver.preflight().available
+            MountDriver.mount("r1", "/mnt/strata", 500i64)?
+            assert MountDriver.active_mounts().len() == 1u64
+            MountDriver.unmount("/mnt/strata")?
+            assert MountDriver.active_mounts().len() == 0u64
+        }
+        .Ok(())
+    } catch { e => .Err(e) }
+    mstore.close()
+    match mres {
+        .Ok(()) => (),
+        .Err(e) => fail e,
+    }
+    let live_pf: MountPreflight = provide { OsMountFfi, MountDriver.OsLive } { MountDriver.preflight() }
+    assert live_pf.detail.len > 0u64
+    provide { std.sys.SystemEnv, std.sys.SystemFs } {
+        let tmp: std.test.TempDir = std.test.TempDir.with_prefix("strata-watch-")?
+        let res: Result<u64, EngineError> = try { .Ok(probe_watch_root(tmp.path(), ["node_modules", ".git"])?) } catch { e => .Err(e) }
+        tmp.close_quiet()
+        match res {
+            .Ok(w) => assert w >= 1u64,
+            .Err(e) => fail e,
+        }
+    }
+}

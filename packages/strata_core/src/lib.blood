@@ -1,0 +1,10 @@
+namespace strata_core
+
+/// Returns the crate version string for smoke checks.
+pub fn core_version() -> str {
+    "0.1.0"
+}
+
+test "strata_core smoke" {
+    assert core_version() == "0.1.0"
+}

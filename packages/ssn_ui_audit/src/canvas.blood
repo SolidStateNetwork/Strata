@@ -1,0 +1,228 @@
+namespace ssn_ui_audit
+
+/// Parsed workspace package node used for deterministic architecture SVG generation.
+pub struct GraphNode {
+    pub name: str,
+    pub is_product: bool,
+    pub caps_label: str,
+    pub deps: Vec<str>,
+}
+
+priv fn is_valid_port(port_s: str) -> bool {
+    if port_s.len() == 0 || port_s.len() > 5 {
+        return false
+    }
+    let i: u64 = 0
+    while i < port_s.len() {
+        if !std.text.is_ascii_digit(port_s.byte(i)) {
+            return false
+        }
+        i = i + 1
+    }
+    let p = std.text.parse_u64(port_s) catch {
+        std.Malformed { .. } | std.Overflow {} => return false
+    }
+    p >= 1u64 && p <= 65535u64
+}
+
+priv fn is_loopback_host(host: str) -> bool {
+    let h = std.text.ascii_lower_str(std.text.trim(host))
+    if h.len() == 0 || h.contains("/") || h.contains("\\") || h.contains("@") || h.contains("?") || h.contains("#") || h.contains(" ") {
+        return false
+    }
+    if h.starts_with("[::1]") {
+        if h == "[::1]" { return true }
+        if h.starts_with("[::1]:") {
+            return is_valid_port(ssn_common.slice_str(h, 6, h.len()))
+        }
+        return false
+    }
+    let name = h.clone()
+    let has_port = false
+    if (try std.text.find(h, ":")) is .Ok(ci) {
+        name = ssn_common.slice_str(h, 0, ci)
+        let port = ssn_common.slice_str(h, ci + 1, h.len())
+        if !is_valid_port(port) {
+            return false
+        }
+        has_port = true
+    }
+    let _ = has_port
+    name == "127.0.0.1" || name == "localhost"
+}
+
+/// Validates HTTP loopback Host and Origin headers to block DNS rebinding and cross-origin abuse.
+pub fn validate_loopback_host_origin(host: str, origin: str) -> bool {
+    if !is_loopback_host(host) {
+        return false
+    }
+    let o = std.text.ascii_lower_str(std.text.trim(origin))
+    if o.len() == 0 {
+        return true
+    }
+    if !o.starts_with("http://") {
+        return false
+    }
+    let rest = ssn_common.slice_str(o, 7, o.len())
+    if rest.contains("/") || rest.contains("\\") || rest.contains("@") || rest.contains("?") || rest.contains("#") {
+        return false
+    }
+    is_loopback_host(rest)
+}
+
+priv fn xml_esc(s: str) -> str {
+    let b = std.bytes.Bytes.new()
+    let i: u64 = 0
+    while i < s.len() {
+        let c = s.byte(i)
+        if c == 38u8 { b.push_str("&amp;") }
+        else if c == 60u8 { b.push_str("&lt;") }
+        else if c == 62u8 { b.push_str("&gt;") }
+        else if c == 34u8 { b.push_str("&quot;") }
+        else { b.push_byte(c) }
+        i = i + 1
+    }
+    b.into_str_lossy()
+}
+
+priv fn extract_quoted_items(raw: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let i: u64 = 0
+    while i < raw.len() {
+        if raw.byte(i) == 34u8 {
+            let start = i + 1
+            let j = start
+            while j < raw.len() && raw.byte(j) != 34u8 { j = j + 1 }
+            if j < raw.len() {
+                out.push(ssn_common.slice_str(raw, start, j))
+                i = j + 1
+                continue
+            }
+        }
+        i = i + 1
+    }
+    out
+}
+
+priv fn parse_members(ws_text: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let idx = std.text.find(ws_text, "members:") catch { std.NotFound {} => return out }
+    let lb = std.text.find_from(ws_text, "[", idx) catch { std.NotFound {} => return out }
+    let rb = std.text.find_from(ws_text, "]", lb) catch { std.NotFound {} => return out }
+    let body = ssn_common.slice_str(ws_text, lb + 1, rb)
+    extract_quoted_items(body)
+}
+
+priv fn parse_package_node(pkg_text: str, fallback_name: str) -> GraphNode {
+    let name = fallback_name.clone()
+    let caps_label = "[]"
+    let deps: Vec<str> = []
+    let lines = ssn_common.split_lines_lf(pkg_text)
+    for line in lines {
+        let t = std.text.trim(line)
+        if t.starts_with("name:") && !t.contains("Dep {") {
+            let qs = extract_quoted_items(t)
+            if !qs.is_empty() { name = qs[0].clone() }
+        } else if t.starts_with("caps:") {
+            caps_label = std.text.trim(ssn_common.slice_str(t, 5, t.len()))
+        } else if t.starts_with("Dep {") && !t.contains("source: .Blood") {
+            let qs = extract_quoted_items(t)
+            if !qs.is_empty() { deps.push(qs[0].clone()) }
+        }
+    }
+    GraphNode {
+        name,
+        is_product: name.starts_with("strata_"),
+        caps_label,
+        deps,
+    }
+}
+
+/// Parses `workspace.blood` and all member `package.blood` manifests into a sorted graph.
+pub fn parse_workspace_graph(root: str, ws_rel: str) -> Vec<GraphNode> needs { std.sys.Fs } {
+    let nodes: Vec<GraphNode> = []
+    let ws_path = ssn_common.join_path(root, ws_rel)
+    let ws_text = match ssn_common.read_text_safe(ws_path) {
+        .Some(t) => t,
+        .None => return nodes,
+    }
+    let members = parse_members(ws_text)
+    for m in members {
+        let pkg_path = ssn_common.join_path(root, "${m}/package.blood")
+        if ssn_common.read_text_safe(pkg_path) is .Some(pt) {
+            nodes.push(parse_package_node(pt, ssn_common.file_basename(m)))
+        }
+    }
+    nodes
+}
+
+priv fn find_node_pos(nodes: Vec<GraphNode>, target: str) -> Option<(i64, i64)> {
+    let p_idx: i64 = 0i64
+    let s_idx: i64 = 0i64
+    for n in nodes {
+        if n.is_product {
+            let x: i64 = 40i64 + p_idx * 220i64
+            let y: i64 = 90i64
+            if n.name == target { return .Some((x, y)) }
+            p_idx = p_idx + 1i64
+        } else {
+            let x: i64 = 40i64 + s_idx * 220i64
+            let y: i64 = 260i64
+            if n.name == target { return .Some((x, y)) }
+            s_idx = s_idx + 1i64
+        }
+    }
+    .None
+}
+
+/// Generates a deterministic, zero-CDN SVG architecture diagram over workspace packages.
+pub fn render_architecture_svg(nodes: Vec<GraphNode>) -> str {
+    let b = std.bytes.Bytes.new()
+    let p_count: i64 = 0i64
+    let s_count: i64 = 0i64
+    for n in nodes {
+        if n.is_product { p_count = p_count + 1i64 } else { s_count = s_count + 1i64 }
+    }
+    let cols: i64 = if p_count > s_count { p_count } else { s_count }
+    let width: i64 = if cols < 3i64 { 760i64 } else { 80i64 + cols * 220i64 }
+    let height: i64 = 390i64
+    b.push_str("<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 ${width} ${height}\" width=\"${width}\" height=\"${height}\">\n")
+    b.push_str("<defs><marker id=\"arrow\" viewBox=\"0 0 10 10\" refX=\"9\" refY=\"5\" markerWidth=\"6\" markerHeight=\"6\" orient=\"auto-start-reverse\"><path d=\"M 0 0 L 10 5 L 0 10 z\" fill=\"#f59e0b\"/></marker></defs>\n")
+    b.push_str("<rect width=\"100%\" height=\"100%\" fill=\"#0f1115\"/>\n")
+    b.push_str("<text x=\"40\" y=\"36\" fill=\"#f3f4f6\" font-family=\"monospace\" font-size=\"18\" font-weight=\"bold\">Strata Pure-Blood Workspace Architecture</text>\n")
+    b.push_str("<text x=\"40\" y=\"74\" fill=\"#f59e0b\" font-family=\"monospace\" font-size=\"12\">PRODUCT LAYER (strata_*)</text>\n")
+    b.push_str("<text x=\"40\" y=\"244\" fill=\"#94a3b8\" font-family=\"monospace\" font-size=\"12\">GOVERNANCE &amp; TOOLING LAYER (ssn_*)</text>\n")
+
+    for n in nodes {
+        if find_node_pos(nodes, n.name) is .Some((x1, y1)) {
+            for dep in n.deps {
+                if find_node_pos(nodes, dep) is .Some((x2, y2)) {
+                    let sx = x1 + 95
+                    let sy = y1 + 40
+                    let tx = x2 + 95
+                    let ty = y2 + 40
+                    b.push_str("<line x1=\"${sx}\" y1=\"${sy}\" x2=\"${tx}\" y2=\"${ty}\" stroke=\"#f59e0b\" stroke-opacity=\"0.65\" stroke-width=\"1.5\" marker-end=\"url(#arrow)\"/>\n")
+                }
+            }
+        }
+    }
+
+    for n in nodes {
+        if find_node_pos(nodes, n.name) is .Some((x, y)) {
+            let stroke = if n.is_product { "#f59e0b" } else { "#475569" }
+            let fill = if n.is_product { "#1b1f27" } else { "#151921" }
+            let label = xml_esc(n.name)
+            let caps = xml_esc(n.caps_label)
+            let short_caps = if caps.len() > 26 { "${ssn_common.slice_str(caps, 0, 23)}..." } else { caps }
+            let tx = x + 12
+            let ty = y + 30
+            let cy = y + 52
+            b.push_str("<rect x=\"${x}\" y=\"${y}\" width=\"190\" height=\"76\" rx=\"8\" fill=\"${fill}\" stroke=\"${stroke}\" stroke-width=\"1.5\"/>\n")
+            b.push_str("<text x=\"${tx}\" y=\"${ty}\" fill=\"#f8fafc\" font-family=\"monospace\" font-size=\"13\" font-weight=\"bold\">${label}</text>\n")
+            b.push_str("<text x=\"${tx}\" y=\"${cy}\" fill=\"#94a3b8\" font-family=\"monospace\" font-size=\"10\">${short_caps}</text>\n")
+        }
+    }
+    b.push_str("<text x=\"40\" y=\"368\" fill=\"#64748b\" font-family=\"monospace\" font-size=\"11\">Generated offline by ssn-ui-audit canvas diagram (zero external assets)</text>\n")
+    b.push_str("</svg>\n")
+    b.into_str_lossy()
+}

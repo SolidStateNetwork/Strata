@@ -1,0 +1,150 @@
+namespace ssn_common
+
+/// Validation report for a 12-section UX.md specification document.
+pub struct UxReport {
+    pub ok: bool,
+    pub sections_found: u64,
+    pub errors: Vec<str>,
+    pub warnings: Vec<str>,
+}
+
+priv fn parse_h2_number(line: str) -> Option<u64> {
+    if !line.starts_with("## ") {
+        return .None
+    }
+    let i: u64 = 3
+    while i < line.len() && line.byte(i) == 32u8 {
+        i = i + 1
+    }
+    let start = i
+    while i < line.len() && std.text.is_ascii_digit(line.byte(i)) {
+        i = i + 1
+    }
+    if i == start || i >= line.len() || line.byte(i) != 46u8 {
+        return .None
+    }
+    let num_str = slice_str(line, start, i)
+    let n = std.text.parse_u64(num_str) catch {
+        std.Malformed { .. } | std.Overflow {} => return .None
+    }
+    .Some(n)
+}
+
+priv fn is_table_separator(line: str) -> bool {
+    let t = std.text.trim(line)
+    if t.len() < 5 || !t.starts_with("|") {
+        return false
+    }
+    t.contains("---")
+}
+
+priv fn has_u64(xs: Vec<u64>, target: u64) -> bool {
+    for x in xs {
+        if x == target {
+            return true
+        }
+    }
+    false
+}
+
+/// Validates a UX.md document: strict frontmatter, 12 ordered numbered H2 sections (0..11 or 1..12),
+/// and 4-state table verification inside section '## 6.'.
+pub fn validate_ux_document(raw: str) -> UxReport {
+    let errors: Vec<str> = []
+    let warnings: Vec<str> = []
+    let fm = parse_frontmatter_strict(raw)
+    for err in fm.errors {
+        errors.push(err.clone())
+    }
+    let lines = split_lines_lf(fm.body)
+    let nums: Vec<u64> = []
+    let in_fence = false
+    let in_sec6 = false
+    let sec6_text = std.text.Builder.new()
+    let sec6_has_header_row = false
+    let sec6_has_table = false
+    let prev_line_pipe = false
+    let prev_num: u64 = 0
+    let have_prev = false
+    for line in lines {
+        let t = std.text.trim_start(line)
+        if t.starts_with("```") || t.starts_with("~~~") {
+            in_fence = !in_fence
+            prev_line_pipe = false
+            continue
+        }
+        if in_fence {
+            continue
+        }
+        if line.starts_with("## ") {
+            match parse_h2_number(line) {
+                .Some(n) => {
+                    if has_u64(nums, n) {
+                        errors.push("duplicate UX section number '## ${n}.'")
+                    } else {
+                        if have_prev && n <= prev_num {
+                            errors.push("UX section '## ${n}.' is out of order after '## ${prev_num}.'")
+                        }
+                        nums.push(n)
+                        prev_num = n
+                        have_prev = true
+                    }
+                    in_sec6 = n == 6u64
+                }
+                .None => {
+                    in_sec6 = false
+                }
+            }
+            prev_line_pipe = false
+            continue
+        }
+        if in_sec6 {
+            sec6_text.push_str(line)
+            sec6_text.push_byte(10u8)
+            let is_pipe = t.starts_with("|")
+            if is_pipe && prev_line_pipe && is_table_separator(line) {
+                sec6_has_header_row = true
+                sec6_has_table = true
+            }
+            prev_line_pipe = is_pipe
+        }
+    }
+    let sections_found = nums.len()
+    let ok_zero_based = true
+    let k: u64 = 0
+    while k < 12 {
+        if !has_u64(nums, k) {
+            ok_zero_based = false
+            break
+        }
+        k = k + 1
+    }
+    let ok_one_based = true
+    let m: u64 = 1
+    while m <= 12 {
+        if !has_u64(nums, m) {
+            ok_one_based = false
+            break
+        }
+        m = m + 1
+    }
+    if !ok_zero_based && !ok_one_based {
+        errors.push("expected all 12 numbered '## N.' sections (0..11 or 1..12), found ${sections_found}")
+    }
+    let s6_low = std.text.ascii_lower_str(sec6_text.finish())
+    let states = ["loading", "empty", "error", "populated"]
+    for st in states {
+        if !s6_low.contains(st) {
+            errors.push("section '## 6.' is missing required view state '${st}'")
+        }
+    }
+    if !sec6_has_table || !sec6_has_header_row {
+        errors.push("section '## 6.' must include a markdown table covering the 4 view states")
+    }
+    UxReport {
+        ok: errors.len() == 0,
+        sections_found,
+        errors,
+        warnings,
+    }
+}

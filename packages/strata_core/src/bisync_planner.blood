@@ -1,0 +1,130 @@
+namespace strata_core
+
+/// Action emitted by the pure 3-way reconciliation planner.
+@derive(Eq, Hash, Copy, Show)
+pub enum SyncAction {
+    NoOp,
+    Upload,
+    Download,
+    ArchiveAndDeleteRemote,
+    ArchiveAndDeleteLocal,
+    DeleteLocal,
+    DeleteRemote,
+    Conflict,
+}
+
+priv fn same_content(a: FileMeta, b: FileMeta) -> bool {
+    if a.is_dir != b.is_dir { return false }
+    if a.size_bytes != b.size_bytes { return false }
+    if std.text.len(a.sha256_hex) > 0u64 && std.text.len(b.sha256_hex) > 0u64 {
+        return a.sha256_hex == b.sha256_hex
+    }
+    a.mtime_unix == b.mtime_unix
+}
+
+priv fn delete_remote_action(soft_archive: bool) -> SyncAction {
+    if soft_archive { SyncAction.ArchiveAndDeleteRemote } else { SyncAction.DeleteRemote }
+}
+
+priv fn delete_local_action(soft_archive: bool) -> SyncAction {
+    if soft_archive { SyncAction.ArchiveAndDeleteLocal } else { SyncAction.DeleteLocal }
+}
+
+/// Pure 3-way reconciliation planner covering all three mirror directions and
+/// `.strata-archive` soft-delete preservation. Diverging edits always emit `Conflict`.
+pub fn plan_reconcile(
+    mode: MirrorDirection,
+    soft_archive: bool,
+    base: Option<FileMeta>,
+    local: Option<FileMeta>,
+    remote: Option<FileMeta>,
+) -> SyncAction {
+    match (base, local, remote) {
+        (.None, .None, .None) => SyncAction.NoOp,
+        (.Some(_), .None, .None) => SyncAction.NoOp,
+        (.None, .Some(l), .Some(r)) => {
+            if same_content(l, r) { SyncAction.NoOp } else { SyncAction.Conflict }
+        },
+        (.None, .Some(_), .None) => match mode {
+            MirrorDirection.Bidirectional | MirrorDirection.BackupUpload => SyncAction.Upload,
+            MirrorDirection.MirrorDownload => delete_local_action(soft_archive),
+        },
+        (.None, .None, .Some(_)) => match mode {
+            MirrorDirection.Bidirectional | MirrorDirection.MirrorDownload => SyncAction.Download,
+            MirrorDirection.BackupUpload => delete_remote_action(soft_archive),
+        },
+        (.Some(b), .None, .Some(r)) => {
+            let r_changed: bool = !same_content(b, r)
+            match mode {
+                MirrorDirection.Bidirectional | MirrorDirection.BackupUpload => {
+                    if r_changed { SyncAction.Conflict } else { delete_remote_action(soft_archive) }
+                },
+                MirrorDirection.MirrorDownload => SyncAction.Download,
+            }
+        },
+        (.Some(b), .Some(l), .None) => {
+            let l_changed: bool = !same_content(b, l)
+            match mode {
+                MirrorDirection.Bidirectional | MirrorDirection.MirrorDownload => {
+                    if l_changed { SyncAction.Conflict } else { delete_local_action(soft_archive) }
+                },
+                MirrorDirection.BackupUpload => SyncAction.Upload,
+            }
+        },
+        (.Some(b), .Some(l), .Some(r)) => {
+            if same_content(l, r) { return SyncAction.NoOp }
+            let l_changed: bool = !same_content(b, l)
+            let r_changed: bool = !same_content(b, r)
+            if !l_changed && !r_changed { return SyncAction.NoOp }
+            if l_changed && r_changed { return SyncAction.Conflict }
+            if l_changed {
+                match mode {
+                    MirrorDirection.Bidirectional | MirrorDirection.BackupUpload => SyncAction.Upload,
+                    MirrorDirection.MirrorDownload => SyncAction.Download,
+                }
+            } else {
+                match mode {
+                    MirrorDirection.Bidirectional | MirrorDirection.MirrorDownload => SyncAction.Download,
+                    MirrorDirection.BackupUpload => SyncAction.Upload,
+                }
+            }
+        },
+    }
+}
+
+/// Builds a deterministic conflict copy filename: `<stem>.conflict-<os>-<ts><ext>`.
+pub fn conflict_filename(rel_path: str, os_tag: str, ts: u64) -> str {
+    let n: u64 = std.text.len(rel_path)
+    let slash: u64 = loop (i: u64 = n) {
+        if i == 0u64 { break n }
+        let idx: u64 = i - 1u64
+        let b: u8 = std.text.byte(rel_path, idx)
+        if b == 47u8 || b == 92u8 { break idx }
+        continue(idx)
+    }
+    let name_start: u64 = if slash < n { slash + 1u64 } else { 0u64 }
+    let dot: u64 = loop (j: u64 = n) {
+        if j <= name_start + 1u64 { break n }
+        let idx: u64 = j - 1u64
+        if std.text.byte(rel_path, idx) == 46u8 { break idx }
+        continue(idx)
+    }
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(n + std.text.len(os_tag) + 24u64)
+    if dot < n {
+        loop (a: u64 = 0u64) {
+            if a >= dot { break () }
+            out.push_byte(std.text.byte(rel_path, a))
+            continue(a + 1u64)
+        }
+        out.push_str(".conflict-${os_tag}-${ts}")
+        loop (c: u64 = dot) {
+            if c >= n { break () }
+            out.push_byte(std.text.byte(rel_path, c))
+            continue(c + 1u64)
+        }
+    } else {
+        out.push_str(rel_path)
+        out.push_str(".conflict-${os_tag}-${ts}")
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}

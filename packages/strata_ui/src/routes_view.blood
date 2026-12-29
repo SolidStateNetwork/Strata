@@ -1,0 +1,244 @@
+namespace strata_ui
+
+/// Renders the TransferConsole route (`Queue`, `Logs`, `Conflicts`).
+pub fn draw_activity(s: AppState, th: UiTheme, mut v: ui.View<Msg>) {
+    let st_card = card_style(mut v, th, 12.0)
+    let st_title = text_style(mut v, th.text_primary, 15.0)
+    let st_sub = text_style(mut v, th.text_primary, 12.0)
+    let st_muted = text_style(mut v, th.text_muted, 11.0)
+    let st_mono = mono_style(mut v, th.text_muted, 11.0)
+    let st_btn = btn_secondary(mut v, th)
+    let st_pri = btn_primary(mut v, th)
+    let st_bar_bg = panel_style(mut v, th.elevated, th.border, 1.0, ui.Insets.zero())
+    let st_bar_fg = panel_style(mut v, th.accent, th.accent, 0.0, ui.Insets.zero())
+    let st_danger = badge_style(mut v, th.elevated, th.danger, th.danger)
+
+    v.col("activity", ui.Box { w: .Fill, h: .Fill, gap: 12.0, pad: ui.Insets.all(14.0) }) { mut v =>
+        v.row("act_header", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+            v.text("act_title", "Transfers & Activity", st_title)
+            v.space()
+            let pause_lbl = if s.transfers_paused { "Resume All" } else { "Pause All" }
+            v.button_styled("act_pause", pause_lbl, st_pri, Msg.TogglePauseTransfers)
+            v.button_styled("act_retry", "Retry Failed", st_btn, Msg.RetryFailed)
+        }
+        v.row("act_tabs", ui.Box { w: .Fill, h: .Hug, gap: 6.0, align: .Center }) { mut v =>
+            let t_q = if s.activity_tab == ActivityTab.Queue { st_pri } else { st_btn }
+            let t_l = if s.activity_tab == ActivityTab.Logs { st_pri } else { st_btn }
+            let t_c = if s.activity_tab == ActivityTab.Conflicts { st_pri } else { st_btn }
+            v.button_styled("tab_q", "Queue (${s.transfers.len()})", t_q, Msg.SetActivityTab { tab: ActivityTab.Queue })
+            v.button_styled("tab_l", "Logs (${s.logs.len()})", t_l, Msg.SetActivityTab { tab: ActivityTab.Logs })
+            v.button_styled("tab_c", "Conflicts (${s.conflicts.len()})", t_c, Msg.SetActivityTab { tab: ActivityTab.Conflicts })
+        }
+        v.col("bw_card", ui.Box { w: .Fill, h: .Hug, gap: 6.0, style: st_card }) { mut v =>
+            let up = strata_core.format_bytes(.Some(s.telemetry.bytes_up_per_sec))
+            let dn = strata_core.format_bytes(.Some(s.telemetry.bytes_down_per_sec))
+            v.text("bw_read", "Bandwidth: ${up}/s up  |  ${dn}/s down", st_sub)
+            v.row("spark_row", ui.Box { w: .Fill, h: .Fixed { pt: 36.0 }, gap: 4.0, align: .End }) { mut v =>
+                let bi: u64 = 0u64
+                while bi < 12u64 {
+                    let h_pt = (s.bandwidth_kbps[bi].to_f32() / 1500.0) + 6.0
+                    let clamped_h = if h_pt > 34.0 { 34.0 } else { h_pt }
+                    v.rect("sp_${bi}", ui.Box { w: .Fill, h: .Fixed { pt: clamped_h }, style: st_bar_fg })
+                    bi = bi + 1u64
+                }
+            }
+        }
+        v.scroll("act_body", ui.Box { w: .Fill, h: .Fill, gap: 8.0 }) { mut v =>
+            match s.activity_tab {
+                ActivityTab.Queue => {
+                    let i: u64 = 0u64
+                    while i < s.transfers.len() {
+                        let tx = s.transfers[i]
+                        let dir = if tx.is_upload { "UP" } else { "DN" }
+                        let done_s = strata_core.format_bytes(.Some(tx.bytes_done))
+                        let tot_s = strata_core.format_bytes(tx.bytes_total)
+                        let eta_s = strata_core.format_eta(tx.eta_seconds)
+                        let ratio = match tx.bytes_total {
+                            .Some(tot) => quota_ratio(tx.bytes_done, tot),
+                            .None => 0.0,
+                        }
+                        v.col_ix(i, ui.Box { w: .Fill, h: .Hug, gap: 5.0, style: st_card }) { mut v =>
+                            v.row("tx_top", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+                                v.text("tx_path", "${dir}  ${tx.rel_path}", st_sub)
+                                v.space()
+                                v.text("tx_meta", "${done_s} / ${tot_s}  ETA ${eta_s}", st_mono)
+                            }
+                            v.row("tx_prog_bg", ui.Box { w: .Fill, h: .Fixed { pt: 6.0 }, style: st_bar_bg }) { mut v =>
+                                let fill_w = ratio * 320.0
+                                v.rect("tx_prog_fg", ui.Box { w: .Fixed { pt: fill_w }, h: .Fill, style: st_bar_fg })
+                            }
+                        }
+                        i = i + 1u64
+                    }
+                }
+                ActivityTab.Logs => {
+                    let i: u64 = 0u64
+                    while i < s.logs.len() {
+                        let lg = s.logs[i]
+                        v.row_ix(i, ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center, style: st_card }) { mut v =>
+                            v.text("lg_lvl", lg.level, st_mono)
+                            v.text("lg_sc", "[${lg.scope}]", st_muted)
+                            v.text("lg_msg", lg.message, st_sub)
+                        }
+                        i = i + 1u64
+                    }
+                }
+                ActivityTab.Conflicts => {
+                    if s.conflicts.len() == 0u64 {
+                        v.col("cf_empty", ui.Box { w: .Fill, h: .Hug, style: st_card }) { mut v =>
+                            v.text("cf_ok", "No pending sync conflicts.", st_sub)
+                        }
+                    } else {
+                        let i: u64 = 0u64
+                        while i < s.conflicts.len() {
+                            let cf = s.conflicts[i]
+                            v.row_ix(i, ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center, style: st_card }) { mut v =>
+                                v.text("cf_tag", "CONFLICT", st_danger)
+                                v.text("cf_path", cf.rel_path, st_sub)
+                                v.space()
+                                v.button_styled("cf_open", "Resolve Conflict", st_pri, Msg.OpenOverlay { overlay: ActiveOverlay.ConflictModal })
+                            }
+                            i = i + 1u64
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Renders the OnboardingWizard route (`max_w: 640px`) with Zero-Knowledge SVLT1 vault setup.
+pub fn draw_onboarding(s: AppState, th: UiTheme, mut v: ui.View<Msg>) {
+    let st_card = card_style(mut v, th, 16.0)
+    let st_title = text_style(mut v, th.text_primary, 16.0)
+    let st_sub = text_style(mut v, th.text_primary, 12.0)
+    let st_muted = text_style(mut v, th.text_muted, 11.0)
+    let st_btn = btn_secondary(mut v, th)
+    let st_pri = btn_primary(mut v, th)
+    let st_badge = badge_style(mut v, th.elevated, th.accent, th.accent)
+
+    v.col("onboarding", ui.Box { w: .Fill, h: .Fill, align: .Center, pad: ui.Insets.all(20.0) }) { mut v =>
+        v.col("onb_box", ui.Box { w: .Fill, max_w: 640.0, h: .Hug, gap: 14.0, style: st_card }) { mut v =>
+            v.row("onb_head", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+                v.text("onb_title", "Step ${s.onboard_step} of 3: Connect Cloud Provider", st_title)
+                v.space()
+                v.button_styled("onb_cancel", "Cancel", st_btn, Msg.CancelOnboarding)
+            }
+            v.text("onb_desc", "Choose a backend, configure OAuth PKCE or S3 credentials, and optionally wrap in a Zero-Knowledge SVLT1 vault.", st_muted)
+            v.row("prov_row_1", ui.Box { w: .Fill, h: .Hug, gap: 8.0 }) { mut v =>
+                let s_s3 = if s.onboard_provider == strata_core.ProviderKind.S3 { st_pri } else { st_btn }
+                let s_wd = if s.onboard_provider == strata_core.ProviderKind.WebDav { st_pri } else { st_btn }
+                let s_gd = if s.onboard_provider == strata_core.ProviderKind.GoogleDrive { st_pri } else { st_btn }
+                v.button_styled("p_s3", "S3 Compatible", s_s3, Msg.SetOnboardProvider { kind: strata_core.ProviderKind.S3 })
+                v.button_styled("p_wd", "WebDAV", s_wd, Msg.SetOnboardProvider { kind: strata_core.ProviderKind.WebDav })
+                v.button_styled("p_gd", "Google Drive", s_gd, Msg.SetOnboardProvider { kind: strata_core.ProviderKind.GoogleDrive })
+            }
+            v.row("prov_row_2", ui.Box { w: .Fill, h: .Hug, gap: 8.0 }) { mut v =>
+                let s_od = if s.onboard_provider == strata_core.ProviderKind.OneDrive { st_pri } else { st_btn }
+                let s_db = if s.onboard_provider == strata_core.ProviderKind.Dropbox { st_pri } else { st_btn }
+                v.button_styled("p_od", "OneDrive", s_od, Msg.SetOnboardProvider { kind: strata_core.ProviderKind.OneDrive })
+                v.button_styled("p_db", "Dropbox", s_db, Msg.SetOnboardProvider { kind: strata_core.ProviderKind.Dropbox })
+            }
+            v.col("onb_vault_box", ui.Box { w: .Fill, h: .Hug, gap: 6.0, style: st_card }) { mut v =>
+                v.row("vlt_row", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+                    let vlt_lbl = if s.onboard_vault_enabled { "SVLT1 Vault: ENABLED" } else { "SVLT1 Vault: OFF" }
+                    v.text("vlt_t", "1-Click Zero-Knowledge Encryption", st_sub)
+                    v.space()
+                    v.button_styled("vlt_tog", vlt_lbl, st_badge, Msg.ToggleOnboardVault)
+                }
+                let pw_note = if std.text.len(s.onboard_passphrase) > 0u64 { "Passphrase buffered in ephemeral RAM (wiped on submit/cancel)" } else { "No passphrase buffered; cleared immediately after KDF wrap" }
+                v.text("vlt_hint", pw_note, st_muted)
+            }
+            v.row("onb_foot", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+                let prev = if s.onboard_step > 1u8 { s.onboard_step - 1u8 } else { 1u8 }
+                v.button_styled("onb_back", "Back", st_btn, Msg.SetOnboardStep { step: prev })
+                v.space()
+                if s.onboard_step < 3u8 {
+                    let next = s.onboard_step + 1u8
+                    v.button_styled("onb_next", "Continue", st_pri, Msg.SetOnboardStep { step: next })
+                } else {
+                    v.button_styled("onb_done", "Connect Remote", st_pri, Msg.SubmitOnboarding)
+                }
+            }
+        }
+    }
+}
+
+/// Renders the SystemSettings route (`max_w: 720px`) with diagnostics and `isDirty` bar.
+pub fn draw_settings(s: AppState, th: UiTheme, mut v: ui.View<Msg>) {
+    let st_card = card_style(mut v, th, 14.0)
+    let st_title = text_style(mut v, th.text_primary, 16.0)
+    let st_sub = text_style(mut v, th.text_primary, 12.0)
+    let st_muted = text_style(mut v, th.text_muted, 11.0)
+    let st_btn = btn_secondary(mut v, th)
+    let st_pri = btn_primary(mut v, th)
+    let st_ok = badge_style(mut v, th.elevated, th.success, th.border)
+
+    v.scroll("settings_scroll", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        v.col("settings", ui.Box { w: .Fill, h: .Hug, align: .Center, pad: ui.Insets.all(20.0) }) { mut v =>
+            v.col("set_box", ui.Box { w: .Fill, max_w: 720.0, h: .Hug, gap: 12.0 }) { mut v =>
+                v.row("set_head", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+                    v.text("set_title", "System Settings", st_title)
+                    v.space()
+                    v.button_styled("btn_doc", "Run Doctor", st_btn, Msg.RunDoctor)
+                }
+                v.col("set_appear", ui.Box { w: .Fill, h: .Hug, gap: 8.0, style: st_card }) { mut v =>
+                    v.row("th_row", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+                        v.text("th_lbl", "Appearance", st_sub)
+                        v.space()
+                        let sd = if s.theme == strata_core.ThemePolarity.Dark { st_pri } else { st_btn }
+                        let sl = if s.theme == strata_core.ThemePolarity.Light { st_pri } else { st_btn }
+                        v.button_styled("th_dark", "Dark", sd, Msg.SetTheme { polarity: strata_core.ThemePolarity.Dark })
+                        v.button_styled("th_light", "Light", sl, Msg.SetTheme { polarity: strata_core.ThemePolarity.Light })
+                    }
+                    v.row("mo_row", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+                        v.text("mo_lbl", "Motion Preference", st_sub)
+                        v.space()
+                        let m_lbl = if s.motion == strata_core.MotionPref.Reduced { "Reduced" } else { "Full" }
+                        v.button_styled("mo_tog", m_lbl, st_btn, Msg.ToggleMotion)
+                    }
+                    v.row("as_row", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+                        v.text("as_lbl", "Launch on Login", st_sub)
+                        v.space()
+                        let as_lbl = if s.draft_autostart { "Enabled" } else { "Disabled" }
+                        v.button_styled("as_tog", as_lbl, st_btn, Msg.ToggleAutostart)
+                    }
+                }
+                v.col("set_vfs", ui.Box { w: .Fill, h: .Hug, gap: 8.0, style: st_card }) { mut v =>
+                    v.row("q_row", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+                        v.text("q_lbl", "Global VFS Cache Quota: ${s.draft_cache_limit_gib} GiB", st_sub)
+                        v.space()
+                        v.button_styled("q_10", "10G", st_btn, Msg.SetCacheLimitGib { gib: 10u32 })
+                        v.button_styled("q_25", "25G", st_btn, Msg.SetCacheLimitGib { gib: 25u32 })
+                        v.button_styled("q_50", "50G", st_btn, Msg.SetCacheLimitGib { gib: 50u32 })
+                        v.button_styled("q_100", "100G", st_btn, Msg.SetCacheLimitGib { gib: 100u32 })
+                    }
+                    v.text("ign_lbl", "Default .strataignore: ${s.ignore_preview}", st_muted)
+                }
+                v.col("set_diag", ui.Box { w: .Fill, h: .Hug, gap: 6.0, style: st_card }) { mut v =>
+                    v.row("d_kr", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+                        v.text("d_kr_l", "OS Keyring", st_sub)
+                        v.space()
+                        v.text("d_kr_v", s.keyring_status, st_ok)
+                    }
+                    v.row("d_mt", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+                        v.text("d_mt_l", "Mount Backend", st_sub)
+                        v.space()
+                        v.text("d_mt_v", s.mount_backend_status, st_ok)
+                    }
+                    if s.doctor_ran {
+                        v.text("d_ok", "Doctor: all preflight probes healthy (${s.engine_status})", st_muted)
+                    }
+                }
+                if s.is_dirty {
+                    v.row("dirty_bar", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center, style: st_card }) { mut v =>
+                        v.text("dirty_lbl", "Unsaved settings changes", st_sub)
+                        v.space()
+                        v.button_styled("dirty_disc", "Discard", st_btn, Msg.DiscardSettings)
+                        v.button_styled("dirty_save", "Save Changes", st_pri, Msg.SaveSettings)
+                    }
+                }
+            }
+        }
+    }
+}

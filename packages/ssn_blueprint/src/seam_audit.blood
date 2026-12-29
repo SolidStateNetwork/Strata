@@ -1,0 +1,124 @@
+namespace ssn_blueprint
+
+priv fn find_pkg_index(pkgs: Vec<PackageInfo>, name: str) -> Option<u64> {
+    let i: u64 = 0
+    while i < pkgs.len() {
+        if pkgs[i].name == name {
+            return .Some(i)
+        }
+        i = i + 1
+    }
+    .None
+}
+
+/// Iterative 3-color DFS cycle detector over the workspace package dependency graph.
+pub fn detect_dep_cycles(pkgs: Vec<PackageInfo>) -> Vec<str> {
+    let n = pkgs.len()
+    let color: Vec<u8> = []
+    let next_edge: Vec<u64> = []
+    let i: u64 = 0
+    while i < n {
+        color.push(0u8)
+        next_edge.push(0u64)
+        i = i + 1
+    }
+    let cycles: Vec<str> = []
+    let start: u64 = 0
+    while start < n {
+        if color[start] != 0u8 {
+            start = start + 1
+            continue
+        }
+        let stack: Vec<u64> = [start]
+        color[start] = 1u8
+        while !stack.is_empty() {
+            let top = stack[stack.len() - 1]
+            let ei = next_edge[top]
+            if ei >= pkgs[top].local_deps.len() {
+                color[top] = 2u8
+                let _ = try stack.pop()
+                continue
+            }
+            next_edge[top] = ei + 1
+            let dep_name = pkgs[top].local_deps[ei]
+            if find_pkg_index(pkgs, dep_name) is .Some(di) {
+                if color[di] == 1u8 {
+                    cycles.push("dependency cycle detected: ${pkgs[top].name} -> ${pkgs[di].name}")
+                } else if color[di] == 0u8 {
+                    color[di] = 1u8
+                    stack.push(di)
+                }
+            }
+        }
+        start = start + 1
+    }
+    cycles
+}
+
+priv fn has_cap(caps: Vec<str>, target: str) -> bool {
+    for c in caps {
+        if c == target {
+            return true
+        }
+    }
+    false
+}
+
+/// Validates pure-layer capability invariants across parsed workspace packages.
+pub fn check_seam_invariants(pkgs: Vec<PackageInfo>) -> Vec<str> {
+    let errors: Vec<str> = detect_dep_cycles(pkgs)
+    for p in pkgs {
+        if p.name == "strata_core" && !p.caps.is_empty() {
+            errors.push("strata_core must remain pure with caps: [], found ${p.caps_raw}")
+        }
+        if p.name == "ssn_common" {
+            if has_cap(p.caps, ".Net") || has_cap(p.caps, ".Process") {
+                errors.push("ssn_common must not hold .Net or .Process caps, found ${p.caps_raw}")
+            }
+        }
+    }
+    errors
+}
+
+/// Runs `seam-audit` across `root`, verifying acyclic deps, cap invariants, and `.blood` line limits.
+pub fn run_seam_audit(root: str, strict: bool) -> CheckReport needs { std.sys.Fs } {
+    let errors: Vec<str> = []
+    let warnings: Vec<str> = []
+    let ws_path = ssn_common.join_path(root, "workspace.blood")
+    let ws_text = match ssn_common.read_text_safe(ws_path) {
+        .Some(t) => t,
+        .None => {
+            errors.push("missing or unreadable workspace.blood")
+            return CheckReport { ok: false, errors, warnings }
+        }
+    }
+    let members = parse_workspace_members(ws_text)
+    if members.is_empty() {
+        errors.push("workspace.blood declares no members")
+    }
+    let pkgs: Vec<PackageInfo> = []
+    for m in members {
+        let p_path = ssn_common.join_path(root, "${m}/package.blood")
+        match ssn_common.read_text_safe(p_path) {
+            .Some(pt) => pkgs.push(parse_package_info(pt, m)),
+            .None => errors.push("missing member package manifest: ${m}/package.blood"),
+        }
+    }
+    for inv in check_seam_invariants(pkgs) {
+        errors.push(inv.clone())
+    }
+    let files = ssn_common.walk_files(root)
+    for rel in files {
+        if rel.starts_with("packages/") && rel.ends_with(".blood") {
+            let full = ssn_common.join_path(root, rel)
+            if ssn_common.read_text_safe(full) is .Some(content) {
+                let lc = ssn_common.count_lines(content)
+                if lc > 300u64 {
+                    errors.push("${rel}: ${lc} lines exceeds 300-line limit")
+                }
+            }
+        }
+    }
+    let ok = errors.is_empty() && (!strict || warnings.is_empty())
+    CheckReport { ok, errors, warnings }
+}

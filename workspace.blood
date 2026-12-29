@@ -1,0 +1,19 @@
+Workspace {
+    toolchain: "0.0.26"
+    members: [
+        "packages/strata_core",
+        "packages/strata_vault",
+        "packages/strata_providers",
+        "packages/strata_engine",
+        "packages/strata_ui",
+        "packages/ssn_common",
+        "packages/ssn_blueprint",
+        "packages/ssn_hooks",
+        "packages/ssn_memory_mcp",
+        "packages/ssn_ui_audit"
+    ]
+    grants: [
+        Grant { via: ["http", "tls"], caps: [.Fs] }
+        Grant { via: ["http", "tls.io"], caps: [.Fs, .Net] }
+    ]
+}

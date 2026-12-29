@@ -1,0 +1,81 @@
+namespace ssn_hooks
+
+/// Result produced by lifecycle hook evaluation (`stdout`, `stderr`, exit code).
+pub struct LifecycleResult {
+    pub stdout: str,
+    pub stderr: str,
+    pub exit_code: u8,
+}
+
+priv fn should_skip_stub_scan(rel: str) -> bool {
+    let base = ssn_common.file_basename(rel)
+    base == "secrets.blood" || base == "hygiene.blood"
+        || base.ends_with("_tests.blood") || base.ends_with(".test.blood")
+}
+
+/// Checks explicit modified files (or workspace package sources when none are provided) for code stubs.
+priv fn find_first_stub_hit(root: str, modified: Vec<str>) -> Option<str> needs { std.sys.Fs } {
+    let targets: Vec<str> = []
+    if !modified.is_empty() {
+        for m in modified {
+            targets.push(ssn_common.to_posix(m))
+        }
+    } else {
+        let all = ssn_common.walk_files(root)
+        for rel in all {
+            if rel.starts_with("packages/") && rel.ends_with(".blood") {
+                targets.push(rel.clone())
+            }
+        }
+    }
+    for rel in targets {
+        if !rel.ends_with(".blood") || should_skip_stub_scan(rel) {
+            continue
+        }
+        let full = ssn_common.join_path(root, rel)
+        if ssn_common.read_text_safe(full) is .Some(text) {
+            let hits = ssn_common.scan_code_stubs(text)
+            if !hits.is_empty() {
+                return .Some("${rel}: ${hits[0]}")
+            }
+        }
+    }
+    .None
+}
+
+/// Evaluates `SessionStart` and `Stop` lifecycle events for Antigravity and Claude harnesses.
+pub fn eval_lifecycle(event: str, raw_json: str, harness: str, root: str) -> LifecycleResult needs { std.sys.Fs } {
+    if event == "SessionStart" {
+        let db_path = ssn_common.join_path(root, ".ai/.local/memory.sqlite")
+        let has_db = std.sys.Fs.exists(db_path) catch { std.sys.IoError { .. } => false }
+        if !has_db {
+            return LifecycleResult { stdout: "{}\n", stderr: "", exit_code: 0u8 }
+        }
+        let banner = "HISTORICAL CONTEXT ONLY: Local SSN memory database detected at .ai/.local/memory.sqlite. Verify all facts against live files before acting."
+        let esc = json_escape(banner)
+        if harness == "claude" {
+            let body = "{\"hookSpecificOutput\":{\"hookEventName\":\"SessionStart\",\"additionalContext\":\"${esc}\"}}\n"
+            return LifecycleResult { stdout: body, stderr: "", exit_code: 0u8 }
+        }
+        return LifecycleResult { stdout: "{\"additionalContext\":\"${esc}\"}\n", stderr: "", exit_code: 0u8 }
+    }
+    if event == "Stop" {
+        let payload = parse_hook_payload(raw_json)
+        if !payload.valid || payload.continuation_active {
+            return LifecycleResult { stdout: "{}\n", stderr: "", exit_code: 0u8 }
+        }
+        if find_first_stub_hit(root, payload.modified_files) is .Some(hit) {
+            let reason = "Unfinished stub or debug probe detected (${hit}). Complete or remove it before stopping."
+            if harness == "claude" {
+                return LifecycleResult { stdout: "", stderr: "[SSN Hook] ${reason}\n", exit_code: 2u8 }
+            }
+            let esc = json_escape(reason)
+            return LifecycleResult { stdout: "{\"decision\":\"deny\",\"reason\":\"${esc}\"}\n", stderr: "", exit_code: 0u8 }
+        }
+        if harness == "claude" {
+            return LifecycleResult { stdout: "{}\n", stderr: "", exit_code: 0u8 }
+        }
+        return LifecycleResult { stdout: "{\"decision\":\"allow\"}\n", stderr: "", exit_code: 0u8 }
+    }
+    LifecycleResult { stdout: "{}\n", stderr: "", exit_code: 0u8 }
+}

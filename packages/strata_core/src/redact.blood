@@ -1,0 +1,252 @@
+namespace strata_core
+
+priv const REDACTED: str = "<REDACTED>"
+
+priv fn to_lower_ascii(b: u8) -> u8 {
+    if b >= 65u8 && b <= 90u8 { b + 32u8 } else { b }
+}
+
+priv fn is_ascii_alpha(b: u8) -> bool {
+    (b >= 65u8 && b <= 90u8) || (b >= 97u8 && b <= 122u8)
+}
+
+priv fn is_ascii_alnum(b: u8) -> bool {
+    is_ascii_alpha(b) || (b >= 48u8 && b <= 57u8)
+}
+
+priv fn is_ident_char(b: u8) -> bool {
+    is_ascii_alnum(b) || b == 95u8 || b == 45u8
+}
+
+priv fn is_token_char(b: u8) -> bool {
+    is_ascii_alnum(b) || b == 95u8 || b == 45u8 || b == 46u8 || b == 43u8 || b == 47u8 || b == 61u8
+}
+
+priv fn is_space(b: u8) -> bool {
+    b == 32u8 || b == 9u8
+}
+
+priv fn matches_exact_at(s: str, at: u64, pat: str) -> bool {
+    let n: u64 = std.text.len(s)
+    let m: u64 = std.text.len(pat)
+    if at + m > n { return false }
+    loop (i: u64 = 0u64) {
+        if i >= m { break true }
+        if std.text.byte(s, at + i) != std.text.byte(pat, i) { break false }
+        continue(i + 1u64)
+    }
+}
+
+priv fn matches_ci_at(s: str, at: u64, pat_lower: str) -> bool {
+    let n: u64 = std.text.len(s)
+    let m: u64 = std.text.len(pat_lower)
+    if at + m > n { return false }
+    loop (i: u64 = 0u64) {
+        if i >= m { break true }
+        if to_lower_ascii(std.text.byte(s, at + i)) != std.text.byte(pat_lower, i) { break false }
+        continue(i + 1u64)
+    }
+}
+
+priv fn is_sensitive_key(s: str, start: u64, end: u64) -> bool {
+    let klen: u64 = end - start
+    if klen == 8u64 && matches_ci_at(s, start, "password") { return true }
+    if klen == 10u64 && matches_ci_at(s, start, "passphrase") { return true }
+    if klen == 4u64 && matches_ci_at(s, start, "salt") { return true }
+    if klen == 5u64 && matches_ci_at(s, start, "token") { return true }
+    if klen == 13u64 && matches_ci_at(s, start, "refresh_token") { return true }
+    if klen == 12u64 && matches_ci_at(s, start, "access_token") { return true }
+    if klen == 6u64 && matches_ci_at(s, start, "secret") { return true }
+    if klen == 13u64 && matches_ci_at(s, start, "authorization") { return true }
+    if klen == 6u64 && matches_ci_at(s, start, "cookie") { return true }
+    false
+}
+
+priv fn token_prefix_len(s: str, at: u64) -> u64 {
+    if at > 0u64 && is_ident_char(std.text.byte(s, at - 1u64)) { return 0u64 }
+    if matches_exact_at(s, at, "github_pat_") { return 11u64 }
+    if matches_exact_at(s, at, "ghp_") { return 4u64 }
+    if matches_exact_at(s, at, "gho_") { return 4u64 }
+    if matches_exact_at(s, at, "AKIA") { return 4u64 }
+    if matches_exact_at(s, at, "AIza") { return 4u64 }
+    if matches_exact_at(s, at, "sk-") { return 3u64 }
+    0u64
+}
+
+priv fn scan_token_end(s: str, start: u64) -> u64 {
+    let n: u64 = std.text.len(s)
+    loop (j: u64 = start) {
+        if j >= n { break j }
+        if is_token_char(std.text.byte(s, j)) {
+            continue(j + 1u64)
+        }
+        break j
+    }
+}
+
+priv fn scan_ident_end(s: str, start: u64) -> u64 {
+    let n: u64 = std.text.len(s)
+    loop (j: u64 = start) {
+        if j >= n { break j }
+        if is_ident_char(std.text.byte(s, j)) {
+            continue(j + 1u64)
+        }
+        break j
+    }
+}
+
+priv fn skip_spaces(s: str, start: u64) -> u64 {
+    let n: u64 = std.text.len(s)
+    loop (j: u64 = start) {
+        if j >= n { break j }
+        if is_space(std.text.byte(s, j)) { continue(j + 1u64) }
+        break j
+    }
+}
+
+priv fn scan_value_end(s: str, start: u64) -> u64 {
+    let n: u64 = std.text.len(s)
+    if start >= n { return start }
+    let first: u8 = std.text.byte(s, start)
+    if first == 34u8 || first == 39u8 {
+        loop (j: u64 = start + 1u64) {
+            if j >= n { break j }
+            let ch: u8 = std.text.byte(s, j)
+            if ch == 92u8 && j + 1u64 < n {
+                continue(j + 2u64)
+            }
+            if ch == first { break j }
+            continue(j + 1u64)
+        }
+    } else {
+        loop (j: u64 = start) {
+            if j >= n { break j }
+            let ch: u8 = std.text.byte(s, j)
+            if is_space(ch) || ch == 44u8 || ch == 59u8 || ch == 10u8 || ch == 13u8 || ch == 125u8 || ch == 93u8 || ch == 38u8 {
+                break j
+            }
+            continue(j + 1u64)
+        }
+    }
+}
+
+priv fn find_url_userinfo_end(s: str, at: u64) -> u64 {
+    let n: u64 = std.text.len(s)
+    let colon: u64 = loop (j: u64 = at) {
+        if j >= n { break n }
+        let ch: u8 = std.text.byte(s, j)
+        if ch == 58u8 { break j }
+        if ch == 47u8 || ch == 63u8 || ch == 35u8 || is_space(ch) || ch == 10u8 || ch == 13u8 { break n }
+        continue(j + 1u64)
+    }
+    if colon >= n || colon == at { return 0u64 }
+    let last_at: u64 = loop (k: u64 = colon + 1u64, found: u64 = 0u64) {
+        if k >= n { break found }
+        let ch: u8 = std.text.byte(s, k)
+        if ch == 64u8 { continue(k + 1u64, k) }
+        if ch == 47u8 || ch == 63u8 || ch == 35u8 || is_space(ch) || ch == 10u8 || ch == 13u8 { break found }
+        continue(k + 1u64, found)
+    }
+    if last_at <= colon + 1u64 { return 0u64 }
+    last_at
+}
+
+priv fn copy_range(mut out: std.bytes.Bytes, s: str, from: u64, to: u64) {
+    loop (i: u64 = from) {
+        if i >= to { break () }
+        out.push_byte(std.text.byte(s, i))
+        continue(i + 1u64)
+    }
+}
+
+priv fn is_key_boundary(s: str, at: u64) -> bool {
+    if at == 0u64 { return true }
+    let prev: u8 = std.text.byte(s, at - 1u64)
+    !(is_ascii_alnum(prev) || prev == 95u8)
+}
+
+priv fn emit_redacted_value(s: str, prefix_start: u64, val_start: u64, mut out: std.bytes.Bytes) -> u64 {
+    let n: u64 = std.text.len(s)
+    if val_start >= n { return 0u64 }
+    let q: u8 = std.text.byte(s, val_start)
+    let vend: u64 = scan_value_end(s, val_start)
+    if q == 34u8 || q == 39u8 {
+        copy_range(mut out, s, prefix_start, val_start + 1u64)
+        out.push_str(REDACTED)
+        if vend < n && std.text.byte(s, vend) == q {
+            out.push_byte(q)
+            return vend + 1u64
+        }
+        return vend
+    }
+    if vend <= val_start { return 0u64 }
+    copy_range(mut out, s, prefix_start, val_start)
+    out.push_str(REDACTED)
+    vend
+}
+
+priv fn maybe_redact_kv(s: str, i: u64, mut out: std.bytes.Bytes) -> u64 {
+    if !is_key_boundary(s, i) { return 0u64 }
+    let n: u64 = std.text.len(s)
+    let kend: u64 = scan_ident_end(s, i)
+    if kend <= i || !is_sensitive_key(s, i, kend) { return 0u64 }
+    let after_key: u64 = if kend < n && (std.text.byte(s, kend) == 34u8 || std.text.byte(s, kend) == 39u8) {
+        kend + 1u64
+    } else {
+        kend
+    }
+    let sep_pos: u64 = skip_spaces(s, after_key)
+    if sep_pos >= n { return 0u64 }
+    let sep: u8 = std.text.byte(s, sep_pos)
+    if sep != 61u8 && sep != 58u8 {
+        if sep_pos > after_key && i >= 2u64 && std.text.byte(s, i - 1u64) == 45u8 && std.text.byte(s, i - 2u64) == 45u8 {
+            return emit_redacted_value(s, i, sep_pos, mut out)
+        }
+        return 0u64
+    }
+    let val_start: u64 = skip_spaces(s, sep_pos + 1u64)
+    emit_redacted_value(s, i, val_start, mut out)
+}
+
+/// Scrubs credentials, bearer tokens, API keys, sensitive key-value pairs, and URL
+/// userinfo secrets with `<REDACTED>`. Guaranteed idempotent across repeated calls.
+pub fn redact_secrets(input: str) -> str {
+    let n: u64 = std.text.len(input)
+    if n == 0u64 { return "" }
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(n)
+    loop (i: u64 = 0u64) {
+        if i >= n { break () }
+        if matches_exact_at(input, i, "://") {
+            out.push_str("://")
+            let uend: u64 = find_url_userinfo_end(input, i + 3u64)
+            if uend > 0u64 {
+                out.push_str(REDACTED)
+                out.push_byte(64u8)
+                continue(uend + 1u64)
+            }
+            continue(i + 3u64)
+        }
+        if is_key_boundary(input, i) && matches_ci_at(input, i, "bearer ") {
+            let vstart: u64 = skip_spaces(input, i + 7u64)
+            let bnext: u64 = emit_redacted_value(input, i, vstart, mut out)
+            if bnext > i {
+                continue(bnext)
+            }
+        }
+        let plen: u64 = token_prefix_len(input, i)
+        if plen > 0u64 {
+            let vend: u64 = scan_token_end(input, i + plen)
+            if vend > i + plen {
+                out.push_str(REDACTED)
+                continue(vend)
+            }
+        }
+        let kv_next: u64 = maybe_redact_kv(input, i, mut out)
+        if kv_next > i {
+            continue(kv_next)
+        }
+        out.push_byte(std.text.byte(input, i))
+        continue(i + 1u64)
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}

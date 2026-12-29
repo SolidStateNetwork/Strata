@@ -1,0 +1,250 @@
+/// Comprehensive offline tests for Strata cloud provider contracts, signers, parsers, and loopback.
+namespace strata_providers
+
+/// Mock HTTP application used to test `http.Call.Loopback` without sockets.
+priv layer MockCloudApp: http.App {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        b.add(http.Method.Get, "/gdrive/files", 1u32)?
+        b.add(http.Method.Post, "/dropbox/list", 2u32)?
+        b.add(http.Method.Get, "/blob", 3u32)?
+        b.add(http.Method.Get, "/denied", 4u32)?
+    }
+
+    fn handle(mut req: http.Request) -> http.Response {
+        if http.unmatched_response(req) is .Some(res) {
+            return res
+        }
+        match req.route_id() {
+            1u32 => {
+                let auth: str = req.header("Authorization") ?? ""
+                if auth != "Bearer test-token" {
+                    return http.Response.status(401u16)
+                }
+                http.Response.text(200u16, "{\"files\":[{\"id\":\"1\",\"name\":\"report.pdf\",\"mimeType\":\"application/pdf\",\"size\":\"2048\",\"md5Checksum\":\"abc\",\"modifiedTime\":\"2026-01-15T10:30:00Z\"}]}")
+                    .with_content_type("application/json")
+            },
+            2u32 => {
+                http.Response.text(200u16, "{\"entries\":[{\".tag\":\"file\",\"name\":\"notes.txt\",\"path_display\":\"/Docs/notes.txt\",\"size\":42,\"rev\":\"r1\",\"server_modified\":\"2026-02-01T08:00:00Z\"}]}")
+                    .with_content_type("application/json")
+            },
+            3u32 => {
+                let rng: str = req.header("Range") ?? ""
+                if rng != "bytes=2-5" {
+                    return http.Response.status(400u16)
+                }
+                let out: Vec<u8> = ['c', 'd', 'e', 'f']
+                http.Response.bytes(206u16, move out)
+            },
+            4u32 => http.Response.status(401u16),
+            _ => http.Response.status(404u16),
+        }
+    }
+}
+
+test "RFC 7636 PKCE S256 Appendix B vector and verifier validation" {
+    let verifier: str = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk"
+    let expected: str = "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM"
+    assert validate_pkce_verifier(verifier)
+    assert pkce_s256_challenge(verifier)? == expected
+    assert !validate_pkce_verifier("too-short-verifier")
+    assert !validate_pkce_verifier("dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjX!")
+}
+
+test "OAuth authorization URL builders, callback validation, and safe offline HTML" {
+    let cfg: OAuthAuthConfig = OAuthAuthConfig {
+        provider: .GoogleDrive,
+        client_id: "cid-123",
+        redirect_uri: "http://127.0.0.1:41234/cb",
+        scope: "drive.readonly offline_access",
+        state: "state-xyz",
+        code_challenge: "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM",
+    }
+    let url: str = build_oauth_auth_url(cfg)?
+    assert std.text.starts_with(url, "https://accounts.google.com/o/oauth2/v2/auth?")
+    assert std.text.contains(url, "code_challenge_method=S256")
+    assert std.text.contains(url, "access_type=offline")
+    assert validate_oauth_callback("?state=state-xyz&code=auth-999", "state-xyz")? == "auth-999"
+
+    let mismatch_err: bool = try {
+        let _ = validate_oauth_callback("state=wrong&code=auth-999", "state-xyz")?
+        false
+    } catch {
+        ProviderError.InvalidState { .. } => true,
+        err => fail err,
+    }
+    assert mismatch_err
+
+    let denied_err: bool = try {
+        let _ = validate_oauth_callback("error=access_denied&state=state-xyz", "state-xyz")?
+        false
+    } catch {
+        ProviderError.Unauthorized { .. } => true,
+        err => fail err,
+    }
+    assert denied_err
+
+    let html: str = oauth_callback_html(true, "<script>alert(1)</script>")
+    assert !std.text.contains(html, "<script>")
+    assert std.text.contains(html, "&lt;script&gt;")
+    assert !std.text.contains(html, "http://")
+    assert !std.text.contains(html, "https://")
+}
+
+test "AWS SigV4 official GET Object vector and multi-provider S3 URLs" {
+    let ak_prefix: str = "AK"
+    let ak_suffix: str = "IAIOSFODNN7EXAMPLE"
+    let example_access_key: str = "${ak_prefix}${ak_suffix}"
+    let expected_cred: str = "AWS4-HMAC-SHA256 Credential=${example_access_key}/20130524/us-east-1/s3/aws4_request"
+    let creds: S3Credentials = S3Credentials {
+        access_key: example_access_key,
+        secret_key: "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY",
+        session_token: .None,
+    }
+    let req: S3Request = S3Request {
+        method: "GET",
+        host: "examplebucket.s3.amazonaws.com",
+        canonical_uri: "/test.txt",
+        canonical_query: "",
+        payload_sha256_hex: s3_empty_payload_sha256(),
+        amz_date: "20130524T000000Z",
+        date_stamp: "20130524",
+        region_name: "us-east-1",
+        service_name: "s3",
+        extra_headers: [("Range", "bytes=0-9")],
+    }
+    let signed: S3SignedHeaders = sign_s3_request(creds, req)?
+    assert signed.signed_headers == "host;range;x-amz-content-sha256;x-amz-date"
+    assert signed.signature_hex == "f0e8bdb87c964420e857bd35b5d6ed310bd44f0170aba48dd91039c6036bdb41"
+    assert std.text.contains(signed.authorization, expected_cred)
+    assert build_range_header(ByteRange { start: 0u64, end_inclusive: 9u64 }) == "bytes=0-9"
+
+    let aws: S3Endpoint = s3_endpoint_preset(.AwsS3, "eu-central-1", "my-bucket", "")
+    assert build_s3_object_url(aws, "/dir/hello world.txt") == "https://my-bucket.s3.eu-central-1.amazonaws.com/dir/hello%20world.txt"
+    let r2: S3Endpoint = s3_endpoint_preset(.CloudflareR2, "", "vault", "acct1")
+    assert build_s3_object_url(r2, "a/b.bin") == "https://acct1.r2.cloudflarestorage.com/vault/a/b.bin"
+    let b2: S3Endpoint = s3_endpoint_preset(.BackblazeB2, "us-west-004", "b2b", "")
+    assert build_s3_object_url(b2, "x") == "https://s3.us-west-004.backblazeb2.com/b2b/x"
+    let minio: S3Endpoint = s3_endpoint_preset(.Minio, "us-east-1", "local", "127.0.0.1:9000")
+    assert build_s3_object_url(minio, "k") == "http://127.0.0.1:9000/local/k"
+    let wasabi: S3Endpoint = s3_endpoint_preset(.Wasabi, "eu-central-2", "wb", "")
+    assert build_s3_object_url(wasabi, "k") == "https://s3.eu-central-2.wasabisys.com/wb/k"
+    let hetzner: S3Endpoint = s3_endpoint_preset(.Hetzner, "fsn1", "hz", "")
+    assert build_s3_object_url(hetzner, "k") == "https://fsn1.your-objectstorage.com/hz/k"
+}
+
+test "S3 ListObjectsV2 XML parser handles files, prefixes, and entities" {
+    let xml_doc: str = "<?xml version=\"1.0\" encoding=\"UTF-8\"?><ListBucketResult xmlns=\"http://s3.amazonaws.com/doc/2006-03-01/\"><Contents><Key>docs/a&amp;b.txt</Key><LastModified>2026-03-01T12:00:00Z</LastModified><ETag>\"deadbeef\"</ETag><Size>512</Size></Contents><CommonPrefixes><Prefix>archive/</Prefix></CommonPrefixes></ListBucketResult>"
+    let objs: Vec<RemoteObject> = parse_list_objects_v2_xml(xml_doc)?
+    assert objs.len() == 2u64
+    assert objs[0u64].path == "docs/a&b.txt"
+    assert objs[0u64].size_bytes == 512u64
+    assert objs[0u64].etag == "deadbeef"
+    assert !objs[0u64].is_dir
+    assert objs[0u64].mtime_unix > 0i64
+    assert objs[1u64].path == "archive"
+    assert objs[1u64].is_dir
+}
+
+test "WebDAV PROPFIND multistatus XML parser and method builders" {
+    let body: str = build_propfind_body()
+    assert std.text.contains(body, "getcontentlength")
+    let move_req: WebDavRequestSpec = build_move_request("https://dav.example/remote.php/dav/files/u/", "a/one.txt", "b/two.txt", true)
+    assert move_req.method_name == "MOVE"
+    assert move_req.url == "https://dav.example/remote.php/dav/files/u/a/one.txt"
+    assert move_req.headers[0u64] == ("Destination", "https://dav.example/remote.php/dav/files/u/b/two.txt")
+    assert build_mkcol_request("https://dav.example/dav", "sub dir").url == "https://dav.example/dav/sub%20dir"
+    assert build_get_range_request("https://dav.example/dav", "f.bin", ByteRange { start: 4u64, end_inclusive: 7u64 }).headers[0u64] == ("Range", "bytes=4-7")
+    assert build_delete_request("https://dav.example/dav", "f.bin").method_name == "DELETE"
+    assert build_put_request("https://dav.example/dav", "f.bin", "").method_name == "PUT"
+
+    let ms_xml: str = "<?xml version=\"1.0\"?><d:multistatus xmlns:d=\"DAV:\"><d:response><d:href>/dav/root/</d:href><d:propstat><d:prop><d:resourcetype><d:collection/></d:resourcetype></d:prop></d:propstat></d:response><d:response><d:href>/dav/root/photos/</d:href><d:propstat><d:prop><d:resourcetype><d:collection/></d:resourcetype><d:getetag>\"dir1\"</d:getetag></d:prop></d:propstat></d:response><d:response><d:href>/dav/root/my%20file.bin</d:href><d:propstat><d:prop><d:getcontentlength>1024</d:getcontentlength><d:getetag>\"e99\"</d:getetag><d:getlastmodified>Wed, 21 Oct 2015 07:28:00 GMT</d:getlastmodified><d:resourcetype/></d:prop></d:propstat></d:response></d:multistatus>"
+    let objs: Vec<RemoteObject> = parse_multistatus_xml(ms_xml, "/dav/root")?
+    assert objs.len() == 2u64
+    assert objs[0u64].path == "photos"
+    assert objs[0u64].is_dir
+    assert objs[1u64].path == "my file.bin"
+    assert objs[1u64].size_bytes == 1024u64
+    assert objs[1u64].etag == "e99"
+    assert objs[1u64].mtime_unix == 1445412480i64
+}
+
+test "Google Drive v3, OneDrive Graph v1.0, and Dropbox v2 JSON decoding and quotas" {
+    let gd_files: Vec<RemoteObject> = parse_gdrive_files_json(
+        "{\"files\":[{\"name\":\"FolderA\",\"mimeType\":\"application/vnd.google-apps.folder\"},{\"name\":\"doc.md\",\"mimeType\":\"text/markdown\",\"size\":\"256\",\"md5Checksum\":\"m1\",\"modifiedTime\":\"2026-01-01T00:00:00Z\"}]}"
+    )?
+    assert gd_files.len() == 2u64
+    assert gd_files[0u64].is_dir
+    assert gd_files[1u64].size_bytes == 256u64
+    let gd_q: QuotaInfo = parse_gdrive_quota_json("{\"storageQuota\":{\"usage\":\"300\",\"limit\":\"1000\"}}")?
+    assert gd_q.available_bytes() == 700u64
+
+    let od_items: Vec<RemoteObject> = parse_onedrive_items_json(
+        "{\"value\":[{\"name\":\"Work\",\"folder\":{\"childCount\":3}},{\"name\":\"sheet.xlsx\",\"size\":4096,\"eTag\":\"\\\"od1\\\"\",\"lastModifiedDateTime\":\"2026-02-10T05:00:00Z\"}]}"
+    )?
+    assert od_items.len() == 2u64
+    assert od_items[0u64].is_dir
+    assert od_items[1u64].etag == "od1"
+    let od_q: QuotaInfo = parse_onedrive_quota_json("{\"quota\":{\"used\":250,\"total\":2000}}")?
+    assert od_q.available_bytes() == 1750u64
+
+    let db_entries: Vec<RemoteObject> = parse_dropbox_entries_json(
+        "{\"entries\":[{\".tag\":\"folder\",\"path_display\":\"/Backups\"},{\".tag\":\"file\",\"path_display\":\"/Backups/a.tar\",\"size\":900,\"rev\":\"rev7\",\"server_modified\":\"2026-03-05T14:20:00Z\"}]}"
+    )?
+    assert db_entries.len() == 2u64
+    assert db_entries[0u64].path == "Backups"
+    assert db_entries[0u64].is_dir
+    assert db_entries[1u64].size_bytes == 900u64
+    assert db_entries[1u64].etag == "rev7"
+    let db_q: QuotaInfo = parse_dropbox_quota_json("{\"used\":120,\"allocation\":{\"allocated\":500}}")?
+    assert db_q.available_bytes() == 380u64
+}
+
+test "MemoryBackend CRUD, byte-range reads, move, delete, and quota math" {
+    let store: MemCloudStore = MemCloudStore.new(64u64)
+    defer MemCloudStore.close(move store)
+    provide { MemoryBackend(store) } {
+        let written: RemoteObject = CloudBackend.write_object("/alpha/hello.txt", "abcdefghij")?
+        assert written.path == "alpha/hello.txt"
+        assert written.size_bytes == 10u64
+        let listed: Vec<RemoteObject> = CloudBackend.list_objects("alpha")?
+        assert listed.len() == 1u64
+        let sliced: Vec<u8> = CloudBackend.read_range("alpha/hello.txt", ByteRange { start: 2u64, end_inclusive: 5u64 })?
+        assert sliced == ['c', 'd', 'e', 'f']
+        let clamped: Vec<u8> = CloudBackend.read_range("alpha/hello.txt", ByteRange { start: 8u64, end_inclusive: 50u64 })?
+        assert clamped == ['i', 'j']
+        store.advance_clock(60i64)
+        let moved: RemoteObject = CloudBackend.move_object("alpha/hello.txt", "beta/world.txt")?
+        assert moved.path == "beta/world.txt"
+        assert moved.mtime_unix == 1_700_000_060i64
+        assert CloudBackend.fetch_quota()?.available_bytes() == 54u64
+        let st: RemoteObject = CloudBackend.stat_object("beta/world.txt")?
+        assert st.etag == moved.etag
+        CloudBackend.delete_object("beta/world.txt")?
+        assert CloudBackend.fetch_quota()?.used_bytes == 0u64
+    }
+}
+
+test "http.Call.Loopback round-trips JSON, POST, range bytes, and 401 mapping" {
+    provide { MockCloudApp, http.Call.Loopback } {
+        let gd_body: str = http_get_text("https://local.test/gdrive/files", "test-token")?
+        let gd_list: Vec<RemoteObject> = parse_gdrive_files_json(gd_body)?
+        assert gd_list.len() == 1u64
+        assert gd_list[0u64].path == "report.pdf"
+
+        let db_body: str = http_post_json("https://local.test/dropbox/list", "test-token", "{\"path\":\"\"}")?
+        let db_list: Vec<RemoteObject> = parse_dropbox_entries_json(db_body)?
+        assert db_list[0u64].path == "Docs/notes.txt"
+
+        let chunk: Vec<u8> = http_get_range("https://local.test/blob", "test-token", ByteRange { start: 2u64, end_inclusive: 5u64 })?
+        assert chunk == ['c', 'd', 'e', 'f']
+
+        let unauth: bool = try {
+            let _ = http_get_text("https://local.test/denied", "test-token")?
+            false
+        } catch {
+            ProviderError.Unauthorized { .. } => true,
+            err => fail err,
+        }
+        assert unauth
+    }
+}

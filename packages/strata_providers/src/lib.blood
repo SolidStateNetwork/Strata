@@ -1,0 +1,10 @@
+namespace strata_providers
+
+/// Returns the providers module smoke status.
+pub fn providers_ready() -> str {
+    "providers:${strata_vault.vault_backend()}"
+}
+
+test "strata_providers smoke" {
+    assert providers_ready() == "providers:stub:0.1.0"
+}

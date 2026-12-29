@@ -1,0 +1,222 @@
+namespace strata_engine
+
+/// Typed failure modes returned by the Strata sync engine.
+@derive(std.Eq, std.Show)
+pub enum EngineError {
+    Io { detail: str },
+    Db { detail: str },
+    Provider { detail: str },
+    Vault { detail: str },
+    InvalidPath { detail: str },
+    Mount { detail: str },
+    Conflict { detail: str },
+    NotFound { detail: str },
+    InvalidConfig { detail: str },
+}
+
+/// Maps an `EngineError` into a secret-redacted `strata_core.StrataError`.
+pub fn to_strata_error(err: EngineError) -> strata_core.StrataError {
+    match err {
+        EngineError.Io { detail } => strata_core.StrataError.new(
+            strata_core.StrataErrorCode.IoFailure, detail, "Verify filesystem permissions and free space.", true,
+        ),
+        EngineError.Db { detail } => strata_core.StrataError.new(
+            strata_core.StrataErrorCode.Internal, detail, "Retry operation or inspect the state database.", true,
+        ),
+        EngineError.Provider { detail } => strata_core.StrataError.new(
+            strata_core.StrataErrorCode.NetworkTimeout, detail, "Check cloud connectivity and credentials.", true,
+        ),
+        EngineError.Vault { detail } => strata_core.StrataError.new(
+            strata_core.StrataErrorCode.EncryptionError, detail, "Verify your vault passphrase and key slot.", false,
+        ),
+        EngineError.InvalidPath { detail } => strata_core.StrataError.new(
+            strata_core.StrataErrorCode.InvalidPath, detail, "Use a safe relative path without '..' or leading '/'.", false,
+        ),
+        EngineError.Mount { detail } => strata_core.StrataError.new(
+            strata_core.StrataErrorCode.IoFailure, detail, "Ensure FUSE3 (Linux) or WinFsp (Windows) is installed.", true,
+        ),
+        EngineError.Conflict { detail } => strata_core.StrataError.new(
+            strata_core.StrataErrorCode.ConflictDetected, detail, "Resolve the sync conflict in the Activity view.", true,
+        ),
+        EngineError.NotFound { detail } => strata_core.StrataError.new(
+            strata_core.StrataErrorCode.RemoteNotFound, detail, "Refresh the remote listing and try again.", true,
+        ),
+        EngineError.InvalidConfig { detail } => strata_core.StrataError.new(
+            strata_core.StrataErrorCode.ConfigCorrupted, detail, "Check the remote or VFS cache configuration.", false,
+        ),
+    }
+}
+
+/// 3-way ancestor metadata stored in `sync_snapshots`.
+@derive(std.Eq, std.Show)
+pub struct SnapshotRecord {
+    pub remote_id: str,
+    pub rel_path: str,
+    pub size_bytes: u64,
+    pub mtime_unix: i64,
+    pub sha256_hex: str,
+    pub is_dir: bool,
+}
+
+/// Cached sparse VFS block metadata stored in `vfs_blocks`.
+@derive(std.Eq, std.Show)
+pub struct VfsBlockRecord {
+    pub remote_id: str,
+    pub rel_path: str,
+    pub block_index: u64,
+    pub size_bytes: u64,
+    pub pinned: bool,
+    pub last_access_unix: i64,
+    pub data_path: str,
+}
+
+/// Persisted conflict row stored in `conflicts`.
+@derive(std.Eq, std.Show)
+pub struct ConflictRecord {
+    pub id: str,
+    pub remote_id: str,
+    pub rel_path: str,
+    pub local_mtime: i64,
+    pub remote_mtime: i64,
+    pub local_size: u64,
+    pub remote_size: u64,
+    pub status: str,
+}
+
+/// Linear handle to the pure-Blood SQLite 3 (`bsqlite`) WAL state database.
+pub linear struct StateDb {
+    pub db: bsqlite.Database,
+}
+
+pub fn db_err(op: str) -> EngineError {
+    EngineError.Db { detail: "bsqlite error during ${op}" }
+}
+
+/// Opens (or creates) a WAL-mode state database on disk and initializes its schema.
+pub fn StateDb.open(path: str) -> StateDb needs { std.sys.Fs } fails { EngineError } {
+    let raw: bsqlite.Database = try { bsqlite.Database.open_rw(path)? } catch { _ => fail db_err("open_rw") }
+    let s: StateDb = StateDb { db: move raw }
+    let res: Result<(), EngineError> = try { init_schema_inner(mut s.db, true)?; .Ok(()) } catch { e => .Err(e) }
+    match res {
+        .Ok(()) => s,
+        .Err(e) => { StateDb.close(move s); fail e },
+    }
+}
+
+/// Opens an in-memory SQLite state database and initializes its schema.
+pub fn StateDb.open_memory() -> StateDb needs { std.sys.Fs } fails { EngineError } {
+    let raw: bsqlite.Database = try { bsqlite.Database.open_memory_rw()? } catch { _ => fail db_err("open_memory_rw") }
+    let s: StateDb = StateDb { db: move raw }
+    let res: Result<(), EngineError> = try { init_schema_inner(mut s.db, false)?; .Ok(()) } catch { e => .Err(e) }
+    match res {
+        .Ok(()) => s,
+        .Err(e) => { StateDb.close(move s); fail e },
+    }
+}
+
+/// Closes the underlying linear `bsqlite.Database` handle.
+pub fn StateDb.close(move s: StateDb) needs { std.sys.Fs } {
+    let StateDb { db: inner } = move s
+    bsqlite.Database.close(move inner)
+}
+
+pub fn exec_sql(mut db: bsqlite.Database, sql: str, op: str) needs { std.sys.Fs } fails { EngineError } {
+    try { let _ = db.exec(sql)?; } catch { _ => fail db_err(op) }
+}
+
+pub fn exec_params_sql(mut db: bsqlite.Database, sql: str, params: [bsqlite.OwnedVal], op: str) -> i64 needs { std.sys.Fs } fails { EngineError } {
+    try { db.exec_params(sql, params)? } catch { _ => fail db_err(op) }
+}
+
+pub fn query_params_sql(mut db: bsqlite.Database, sql: str, params: [bsqlite.OwnedVal], op: str) -> bsqlite.RowSet needs { std.sys.Fs } fails { EngineError } {
+    try { db.query_params(sql, params)? } catch { _ => fail db_err(op) }
+}
+
+priv fn init_schema_inner(mut db: bsqlite.Database, enable_wal: bool) needs { std.sys.Fs } fails { EngineError } {
+    if enable_wal {
+        exec_sql(mut db, "PRAGMA journal_mode=WAL", "pragma_wal")?
+    }
+    exec_sql(mut db, "CREATE TABLE IF NOT EXISTS sync_snapshots (remote_id TEXT NOT NULL, rel_path TEXT NOT NULL, size_bytes INTEGER NOT NULL, mtime_unix INTEGER NOT NULL, sha256_hex TEXT NOT NULL, is_dir INTEGER NOT NULL, PRIMARY KEY (remote_id, rel_path))", "create_sync_snapshots")?
+    exec_sql(mut db, "CREATE TABLE IF NOT EXISTS vfs_blocks (remote_id TEXT NOT NULL, rel_path TEXT NOT NULL, block_index INTEGER NOT NULL, size_bytes INTEGER NOT NULL, pinned INTEGER NOT NULL, last_access_unix INTEGER NOT NULL, data_path TEXT NOT NULL, PRIMARY KEY (remote_id, rel_path, block_index))", "create_vfs_blocks")?
+    exec_sql(mut db, "CREATE TABLE IF NOT EXISTS conflicts (id TEXT PRIMARY KEY, remote_id TEXT NOT NULL, rel_path TEXT NOT NULL, local_mtime INTEGER NOT NULL, remote_mtime INTEGER NOT NULL, local_size INTEGER NOT NULL, remote_size INTEGER NOT NULL, status TEXT NOT NULL)", "create_conflicts")?
+    exec_sql(mut db, "CREATE TABLE IF NOT EXISTS activity_logs (id INTEGER PRIMARY KEY AUTOINCREMENT, ts_unix INTEGER NOT NULL, level TEXT NOT NULL, remote_id TEXT NOT NULL, message TEXT NOT NULL)", "create_activity_logs")?
+}
+
+pub fn cell_text(rs: bsqlite.RowSet, row: u64, col: u64) -> str {
+    match rs.cell(row, col) {
+        .Some(v) => match v {
+            .Text(b) => std.text.from_utf8_lossy(b.view_of()),
+            _ => "",
+        },
+        .None => "",
+    }
+}
+
+pub fn cell_i64(rs: bsqlite.RowSet, row: u64, col: u64) -> i64 {
+    match rs.cell(row, col) {
+        .Some(v) => match v {
+            .Int(n) => n,
+            _ => 0i64,
+        },
+        .None => 0i64,
+    }
+}
+
+pub fn cell_u64(rs: bsqlite.RowSet, row: u64, col: u64) -> u64 {
+    let n: i64 = cell_i64(rs, row, col)
+    if n > 0i64 { n.to_u64() } else { 0u64 }
+}
+
+/// Inserts or replaces a 3-way ancestor metadata record.
+pub fn StateDb.upsert_snapshot(mut s: StateDb, rec: SnapshotRecord) needs { std.sys.Fs } fails { EngineError } {
+    let params: Vec<bsqlite.OwnedVal> = [
+        bsqlite.OwnedVal.text(rec.remote_id),
+        bsqlite.OwnedVal.text(rec.rel_path),
+        bsqlite.OwnedVal.Int(rec.size_bytes.to_i64()),
+        bsqlite.OwnedVal.Int(rec.mtime_unix),
+        bsqlite.OwnedVal.text(rec.sha256_hex),
+        bsqlite.OwnedVal.bool(rec.is_dir),
+    ]
+    let _ = exec_params_sql(mut s.db, "INSERT OR REPLACE INTO sync_snapshots (remote_id, rel_path, size_bytes, mtime_unix, sha256_hex, is_dir) VALUES (?, ?, ?, ?, ?, ?)", params.view_of(), "upsert_snapshot")?
+}
+
+/// Fetches a single snapshot record by `(remote_id, rel_path)`.
+pub fn StateDb.get_snapshot(mut s: StateDb, remote_id: str, rel_path: str) -> Option<SnapshotRecord> needs { std.sys.Fs } fails { EngineError } {
+    let params: Vec<bsqlite.OwnedVal> = [bsqlite.OwnedVal.text(remote_id), bsqlite.OwnedVal.text(rel_path)]
+    let rs: bsqlite.RowSet = query_params_sql(mut s.db, "SELECT remote_id, rel_path, size_bytes, mtime_unix, sha256_hex, is_dir FROM sync_snapshots WHERE remote_id = ? AND rel_path = ?", params.view_of(), "get_snapshot")?
+    if rs.is_empty() { return .None }
+    .Some(SnapshotRecord {
+        remote_id: cell_text(rs, 0u64, 0u64),
+        rel_path: cell_text(rs, 0u64, 1u64),
+        size_bytes: cell_u64(rs, 0u64, 2u64),
+        mtime_unix: cell_i64(rs, 0u64, 3u64),
+        sha256_hex: cell_text(rs, 0u64, 4u64),
+        is_dir: cell_i64(rs, 0u64, 5u64) != 0i64,
+    })
+}
+
+/// Deletes a snapshot entry for `(remote_id, rel_path)`.
+pub fn StateDb.delete_snapshot(mut s: StateDb, remote_id: str, rel_path: str) needs { std.sys.Fs } fails { EngineError } {
+    let params: Vec<bsqlite.OwnedVal> = [bsqlite.OwnedVal.text(remote_id), bsqlite.OwnedVal.text(rel_path)]
+    let _ = exec_params_sql(mut s.db, "DELETE FROM sync_snapshots WHERE remote_id = ? AND rel_path = ?", params.view_of(), "delete_snapshot")?
+}
+
+/// Lists all snapshot records for `remote_id`.
+pub fn StateDb.list_snapshots(mut s: StateDb, remote_id: str) -> Vec<SnapshotRecord> needs { std.sys.Fs } fails { EngineError } {
+    let params: Vec<bsqlite.OwnedVal> = [bsqlite.OwnedVal.text(remote_id)]
+    let rs: bsqlite.RowSet = query_params_sql(mut s.db, "SELECT remote_id, rel_path, size_bytes, mtime_unix, sha256_hex, is_dir FROM sync_snapshots WHERE remote_id = ? ORDER BY rel_path", params.view_of(), "list_snapshots")?
+    let out: Vec<SnapshotRecord> = []
+    let i: u64 = 0u64
+    while i < rs.len() {
+        out.push(SnapshotRecord {
+            remote_id: cell_text(rs, i, 0u64),
+            rel_path: cell_text(rs, i, 1u64),
+            size_bytes: cell_u64(rs, i, 2u64),
+            mtime_unix: cell_i64(rs, i, 3u64),
+            sha256_hex: cell_text(rs, i, 4u64),
+            is_dir: cell_i64(rs, i, 5u64) != 0i64,
+        })
+        i += 1u64
+    }
+    out
+}

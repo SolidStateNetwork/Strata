@@ -1,0 +1,10 @@
+namespace strata_engine
+
+/// Returns the engine module smoke status.
+pub fn engine_ready() -> str {
+    "engine:${strata_providers.providers_ready()}"
+}
+
+test "strata_engine smoke" {
+    assert engine_ready() == "engine:providers:stub:0.1.0"
+}

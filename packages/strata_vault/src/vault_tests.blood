@@ -1,0 +1,252 @@
+namespace strata_vault
+
+priv fn test_key(seed: u8) -> [u8; 32] {
+    let k = [0u8; 32]
+    for i in 0..32 {
+        k[i] = (i.to_u8() * 7u8) ^ seed
+    }
+    k
+}
+
+priv fn test_nonce(seed: u8) -> [u8; 12] {
+    let n = [0u8; 12]
+    for i in 0..12 {
+        n[i] = (i.to_u8() + 13u8) ^ seed
+    }
+    n
+}
+
+priv fn test_salt(seed: u8) -> [u8; 16] {
+    let s = [0u8; 16]
+    for i in 0..16 {
+        s[i] = (i.to_u8() * 3u8) ^ seed
+    }
+    s
+}
+
+test "svlt1 empty file round trip" {
+    provide { VaultCrypto.PureBlood } {
+        let key = test_key(0x11u8)
+        let nonce = test_nonce(0x22u8)
+        let empty = Vec.new<u8>()
+        let ct = seal_vault_bytes(key, nonce, 16u32, empty)?
+        assert ct.len() == SVLT1_HEADER_LEN + SVLT1_TAG_LEN
+        let pt = open_vault_bytes(key, ct)?
+        assert pt.len() == 0
+    }
+}
+
+test "svlt1 multi chunk and boundary round trips" {
+    provide { VaultCrypto.PureBlood } {
+        let key = test_key(0x33u8)
+        let nonce = test_nonce(0x44u8)
+        let salt = test_salt(0x55u8)
+        let exact = Vec.zeroed_u8(32)
+        for i in 0..32 {
+            exact[i] = (i * 5 + 1).to_u8()
+        }
+        let ct_exact = seal_vault_bytes_with_salt(key, salt, nonce, 16u32, exact)?
+        let hdr = decode_header(ct_exact)?
+        assert hdr.chunk_size == 16u32
+        assert hdr.salt == salt
+        assert hdr.base_nonce == nonce
+        let pt_exact = open_vault_bytes(key, ct_exact)?
+        assert pt_exact == exact
+
+        let odd = Vec.zeroed_u8(53)
+        for i in 0..53 {
+            odd[i] = (i * 11 + 3).to_u8()
+        }
+        let ct_odd = seal_vault_bytes(key, nonce, 16u32, odd)?
+        let pt_odd = open_vault_bytes(key, ct_odd)?
+        assert pt_odd == odd
+    }
+}
+
+test "svlt1 rejects wrong key and single bit tamper" {
+    provide { VaultCrypto.PureBlood } {
+        let key = test_key(0x01u8)
+        let wrong = test_key(0x02u8)
+        let nonce = test_nonce(0x03u8)
+        let data = std.bytes.of_str("strata-zero-knowledge-chunk-payload")
+        let ct = seal_vault_bytes(key, nonce, 12u32, data)?
+
+        let res_wrong = try { open_vault_bytes(wrong, ct)? }
+        assert res_wrong is .Err(.AuthFailed)
+
+        let bad_hdr = ct.clone()
+        bad_hdr[10] = bad_hdr[10] ^ 0x01u8
+        let res_hdr = try { open_vault_bytes(key, bad_hdr)? }
+        assert res_hdr is .Err(.AuthFailed)
+
+        let bad_body = ct.clone()
+        bad_body[SVLT1_HEADER_LEN + 2] = bad_body[SVLT1_HEADER_LEN + 2] ^ 0x01u8
+        let res_body = try { open_vault_bytes(key, bad_body)? }
+        assert res_body is .Err(.AuthFailed)
+
+        let bad_tag = ct.clone()
+        let last = bad_tag.len() - 1
+        bad_tag[last] = bad_tag[last] ^ 0x80u8
+        let res_tag = try { open_vault_bytes(key, bad_tag)? }
+        assert res_tag is .Err(.AuthFailed)
+    }
+}
+
+test "svlt1 rejects chunk reorder duplicate and truncation" {
+    provide { VaultCrypto.PureBlood } {
+        let key = test_key(0x7au8)
+        let nonce = test_nonce(0x8bu8)
+        let data = Vec.zeroed_u8(40)
+        for i in 0..40 {
+            data[i] = i.to_u8()
+        }
+        let ct = seal_vault_bytes(key, nonce, 16u32, data)?
+        let c_len = 16 + SVLT1_TAG_LEN
+
+        // Swap chunk 0 and chunk 1.
+        let swapped = ct.clone()
+        for i in 0..c_len {
+            let a = ct[SVLT1_HEADER_LEN + i]
+            let b = ct[SVLT1_HEADER_LEN + c_len + i]
+            swapped[SVLT1_HEADER_LEN + i] = b
+            swapped[SVLT1_HEADER_LEN + c_len + i] = a
+        }
+        let res_swap = try { open_vault_bytes(key, swapped)? }
+        assert res_swap is .Err(.AuthFailed)
+
+        // Duplicate chunk 0 into chunk 1 slot.
+        let dup = ct.clone()
+        for i in 0..c_len {
+            dup[SVLT1_HEADER_LEN + c_len + i] = ct[SVLT1_HEADER_LEN + i]
+        }
+        let res_dup = try { open_vault_bytes(key, dup)? }
+        assert res_dup is .Err(.AuthFailed)
+
+        // Header-only truncation.
+        let res_hdr_only = try { open_vault_bytes(key, ct[0..SVLT1_HEADER_LEN])? }
+        assert res_hdr_only is .Err(.Truncated)
+
+        // Mid-chunk truncation.
+        let res_mid = try { open_vault_bytes(key, ct[0..(ct.len() - 5)])? }
+        assert res_mid is .Err(.AuthFailed | .Truncated)
+
+        // Drop final chunk completely (chunk 0 + chunk 1 now look final).
+        let dropped = ct[0..(SVLT1_HEADER_LEN + c_len * 2)]
+        let res_drop = try { open_vault_bytes(key, dropped)? }
+        assert res_drop is .Err(.AuthFailed)
+    }
+}
+
+test "filename segment and nested path encryption" {
+    provide { VaultCrypto.PureBlood } {
+        let key = test_key(0x55u8)
+        let e1 = encrypt_segment(key, "report-2026.pdf")?
+        let e2 = encrypt_segment(key, "report-2026.pdf")?
+        let e3 = encrypt_segment(key, "report-2027.pdf")?
+        assert e1 == e2
+        assert e1 != e3
+        assert decrypt_segment(key, e1)? == "report-2026.pdf"
+
+        let enc_path = encrypt_path(key, "docs/2026/finance/q4.csv")?
+        assert decrypt_path(key, enc_path)? == "docs/2026/finance/q4.csv"
+
+        assert (try { encrypt_segment(key, "")? }) is .Err(.InvalidConfig)
+        assert (try { encrypt_segment(key, ".")? }) is .Err(.InvalidConfig)
+        assert (try { encrypt_segment(key, "..")? }) is .Err(.InvalidConfig)
+        assert (try { encrypt_path(key, "a//b")? }) is .Err(.InvalidConfig)
+        assert (try { encrypt_path(key, "/leading")? }) is .Err(.InvalidConfig)
+        assert (try { encrypt_path(key, "trailing/")? }) is .Err(.InvalidConfig)
+        assert (try { encrypt_path(key, "a/../b")? }) is .Err(.InvalidConfig)
+        assert (try { encrypt_path(key, "a\\b")? }) is .Err(.InvalidConfig)
+    }
+}
+
+test "kdf argon2id and pbkdf2 produce deterministic domain separated keys" {
+    let salt = test_salt(0x99u8)
+    let pass = std.bytes.of_str("pass")
+    let enc_i = std.bytes.of_str("enc")
+    let mac_i = std.bytes.of_str("mac")
+    let k1 = derive_key_argon2id(pass, salt, enc_i, KdfParams.fast_test())?
+    let k2 = derive_key_argon2id(pass, salt, enc_i, KdfParams.fast_test())?
+    let k3 = derive_key_argon2id(pass, salt, mac_i, KdfParams.fast_test())?
+    assert k1 == k2
+    assert k1 != k3
+
+    let p1 = derive_key_pbkdf2(pass, salt, enc_i, 100u32)?
+    let p2 = derive_key_pbkdf2(pass, salt, enc_i, 100u32)?
+    assert p1 == p2
+    assert (try { derive_key_pbkdf2(Vec.new<u8>(), salt, enc_i, 100u32)? }) is .Err(.BadPassphrase)
+}
+
+test "keyring memory crud and sealed config envelope" {
+    provide { Keyring.Memory, VaultCrypto.PureBlood, std.sys.Random.Live } {
+        assert Keyring.is_available()
+        assert (try { Keyring.get_secret("missing")? }) is .Err(.NotFound)
+        Keyring.set_secret("tok", std.bytes.of_str("secret-token"))?
+        let got = Keyring.get_secret("tok")?
+        assert got.to_str()? == "secret-token"
+        Keyring.set_secret("tok", std.bytes.of_str("updated-token"))?
+        assert Keyring.get_secret("tok")?.to_str()? == "updated-token"
+        Keyring.delete_secret("tok")?
+        assert (try { Keyring.get_secret("tok")? }) is .Err(.NotFound)
+
+        let payload = std.bytes.of_str("{\"token\":\"abc123\"}")
+        let env = seal_config(DEFAULT_CONFIG_KEY_SLOT, payload)?
+        let opened = open_config(DEFAULT_CONFIG_KEY_SLOT, env)?
+        assert opened.to_str()? == "{\"token\":\"abc123\"}"
+
+        let missing_slot = try { open_config("other-slot", env)? }
+        assert missing_slot is .Err(.NotFound)
+
+        let master = load_master_key(DEFAULT_CONFIG_KEY_SLOT)?
+        let bad_slot = try { open_config_with_key(master, "other-slot", env)? }
+        assert bad_slot is .Err(.AuthFailed)
+
+        let bad_env = env.clone()
+        bad_env[0] = 0u8
+        assert (try { open_config(DEFAULT_CONFIG_KEY_SLOT, bad_env)? }) is .Err(.BadMagic)
+
+        let bad_chunk = encode_header(VaultHeader { salt: test_salt(1u8), base_nonce: test_nonce(2u8), chunk_size: 0u32 })
+        assert (try { decode_header(bad_chunk)? }) is .Err(.InvalidConfig)
+        let bad_magic_hdr = [0u8; 40]
+        assert (try { decode_header(bad_magic_hdr)? }) is .Err(.BadMagic)
+    }
+}
+
+test "keyring os live probe never crashes headless" {
+    provide { OsKeyringFfi, Keyring.OsLive } {
+        let avail = Keyring.is_available()
+        if !avail {
+            assert (try { Keyring.get_secret("probe-missing")? }) is .Err(.KeyringUnavailable)
+        } else {
+            assert avail
+        }
+    }
+}
+
+test "svlt1 property round trip" (seed: u64, mut t: std.Tape) {
+    provide { VaultCrypto.PureBlood } {
+        let key = test_key(seed.to_u8())
+        let nonce = test_nonce((seed >> 8).to_u8())
+        let chunk_sz = t.uint_span(1, 32).to_u32()
+        let payload = t.bytes(120)
+        let ct = seal_vault_bytes(key, nonce, chunk_sz, payload)?
+        let pt = open_vault_bytes(key, ct)?
+        assert pt == payload
+    }
+}
+
+test "filename segment property round trip" (seed: u64, mut t: std.Tape) {
+    provide { VaultCrypto.PureBlood } {
+        let key = test_key(seed.to_u8())
+        let len = t.uint_span(1, 24)
+        let raw = Vec.zeroed_u8(len)
+        for i in 0..len {
+            let pick = t.uint_span(0, 35).to_u8()
+            raw[i] = if pick < 26u8 { 97u8 + pick } else { 48u8 + (pick - 26u8) }
+        }
+        let seg = raw.into_str()?
+        let enc = encrypt_segment(key, seg)?
+        assert decrypt_segment(key, enc)? == seg
+    }
+}

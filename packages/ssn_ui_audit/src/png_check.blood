@@ -1,0 +1,161 @@
+namespace ssn_ui_audit
+
+/// Result of validating a headless UI audit output directory.
+pub struct AuditReport {
+    pub ok: bool,
+    pub renders: u64,
+    pub png_count: u64,
+    pub errors: Vec<str>,
+}
+
+/// Verifies that `bytes` starts with the exact 8-byte PNG magic header.
+pub fn has_png_signature(bytes: [u8]) -> bool {
+    if bytes.len() < 8u64 {
+        return false
+    }
+    bytes[0] == 0x89u8 && bytes[1] == 0x50u8 && bytes[2] == 0x4Eu8 && bytes[3] == 0x47u8
+        && bytes[4] == 0x0Du8 && bytes[5] == 0x0Au8 && bytes[6] == 0x1Au8 && bytes[7] == 0x0Au8
+}
+
+/// Validates a single PNG file on disk (exists, > 1024 bytes, valid 8-byte PNG header).
+pub fn validate_png_file(path: str) -> Option<str> needs { std.sys.Fs } {
+    let raw = std.sys.Fs.read_regular_bounded(path, 33_554_432u64) catch {
+        std.sys.IoError { .. } => return .Some("missing or unreadable PNG: ${path}")
+    }
+    if raw.len() <= 1024u64 {
+        return .Some("PNG too small (${raw.len()} bytes, expected > 1024): ${path}")
+    }
+    if !has_png_signature(raw.view_of()) {
+        return .Some("invalid PNG signature: ${path}")
+    }
+    .None
+}
+
+priv fn summary_has_ok_true(raw: str) -> bool {
+    let compact = strip_ws(raw)
+    compact.contains("\"ok\":true")
+}
+
+priv fn strip_ws(s: str) -> str {
+    let b = std.bytes.Bytes.new()
+    let i: u64 = 0
+    while i < s.len() {
+        let c = s.byte(i)
+        if c != 32u8 && c != 9u8 && c != 10u8 && c != 13u8 {
+            b.push_byte(c)
+        }
+        i = i + 1
+    }
+    b.into_str_lossy()
+}
+
+priv fn parse_renders_count(raw: str) -> Option<u64> {
+    let compact = strip_ws(raw)
+    let key = "\"renders\":"
+    let idx = std.text.find(compact, key) catch { std.NotFound {} => return .None }
+    let start = idx + key.len()
+    let i = start
+    while i < compact.len() && std.text.is_ascii_digit(compact.byte(i)) {
+        i = i + 1
+    }
+    if i == start {
+        return .None
+    }
+    let digits = ssn_common.slice_str(compact, start, i)
+    let val = std.text.parse_u64(digits) catch {
+        std.Malformed { .. } | std.Overflow {} => return .None
+    }
+    .Some(val)
+}
+
+/// Validates `<out_dir>/summary.json` and verifies all 12 PNG files exist, exceed 1024 bytes, and carry PNG headers.
+pub fn validate_audit_dir(out_dir: str) -> AuditReport needs { std.sys.Fs } {
+    let errors: Vec<str> = []
+    let summary_path = ssn_common.join_path(out_dir, "summary.json")
+    let raw = match ssn_common.read_text_safe(summary_path) {
+        .Some(t) => t,
+        .None => {
+            errors.push("missing or empty summary.json at ${summary_path}")
+            return AuditReport { ok: false, renders: 0u64, png_count: 0u64, errors }
+        }
+    }
+    let dup_errs = ssn_common.validate_json_no_duplicates(raw)
+    for e in dup_errs {
+        errors.push("summary.json invalid: ${e}")
+    }
+    if !summary_has_ok_true(raw) {
+        errors.push("summary.json does not report ok: true")
+    }
+    let renders: u64 = match parse_renders_count(raw) {
+        .Some(n) => n,
+        .None => {
+            errors.push("summary.json missing numeric renders field")
+            0u64
+        }
+    }
+    if renders != 12u64 {
+        errors.push("summary.json renders=${renders}, expected 12")
+    }
+    let rel_files = ssn_common.walk_files(out_dir)
+    let png_names: Vec<str> = []
+    for rel in rel_files {
+        if rel.ends_with(".png") {
+            png_names.push(rel.clone())
+        }
+    }
+    png_names.sort()
+    if png_names.len() != 12u64 {
+        errors.push("found ${png_names.len()} PNG files in ${out_dir}, expected 12")
+    }
+    for name in png_names {
+        let p = ssn_common.join_path(out_dir, name)
+        if validate_png_file(p) is .Some(err) {
+            errors.push(err)
+        }
+    }
+    AuditReport {
+        ok: errors.is_empty(),
+        renders,
+        png_count: png_names.len(),
+        errors,
+    }
+}
+
+/// Runs `.blood-bin/strata` (or `.blood-bin/strata.exe` on Windows) with `--headless-audit <out_dir>` and validates the generated artifacts.
+pub fn run_verify(out_dir: str) -> AuditReport needs { std.sys.Fs, std.sys.Process } {
+    let posix_bin = ".blood-bin/strata"
+    let win_bin = ".blood-bin/strata.exe"
+    let has_posix = std.sys.Fs.exists(posix_bin) catch { std.sys.IoError { .. } => false }
+    let has_win = if has_posix { false } else {
+        std.sys.Fs.exists(win_bin) catch { std.sys.IoError { .. } => false }
+    }
+    if !has_posix && !has_win {
+        let errs: Vec<str> = ["missing headless binary: ${posix_bin} (or ${win_bin})"]
+        return AuditReport { ok: false, renders: 0u64, png_count: 0u64, errors: errs }
+    }
+    let bin = if has_posix { posix_bin } else { win_bin }
+    let cmd = std.sys.command(bin)
+    cmd.args.push("--headless-audit")
+    cmd.args.push(out_dir.clone())
+    cmd.timeout_ns = 60_000_000_000u64
+    let run_res = std.sys.Process.run(cmd) catch {
+        std.sys.IoError { kind, path } => {
+            let errs: Vec<str> = ["failed to launch ${path}: ${kind.message()}"]
+            return AuditReport { ok: false, renders: 0u64, png_count: 0u64, errors: errs }
+        }
+        std.sys.Nonzero { output, .. } => {
+            let code_s = match output.status {
+                .Code { code } => "exit ${code}",
+                .Signal { number } => "signal ${number}",
+                .Unknown => "unknown status",
+            }
+            let errs: Vec<str> = ["strata --headless-audit failed (${code_s})"]
+            return AuditReport { ok: false, renders: 0u64, png_count: 0u64, errors: errs }
+        }
+    }
+    if run_res.timed_out {
+        let errs: Vec<str> = ["strata --headless-audit timed out after 60s"]
+        return AuditReport { ok: false, renders: 0u64, png_count: 0u64, errors: errs }
+    }
+    validate_audit_dir(out_dir)
+}

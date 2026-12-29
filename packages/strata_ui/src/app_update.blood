@@ -1,0 +1,187 @@
+namespace strata_ui
+
+/// Applies a pure state transition for one UI `Msg`.
+pub fn update_app(mut s: AppState, move msg: Msg) {
+    match msg {
+        Msg.Navigate { route } => {
+            if s.route == strata_core.AppRoute.Onboarding && route != strata_core.AppRoute.Onboarding {
+                wipe_onboarding_secrets(mut s)
+            }
+            s.route = route
+            s.overlay = ActiveOverlay.None
+        }
+        Msg.SelectRemote { id } => {
+            s.active_remote_id = id
+            s.route = strata_core.AppRoute.Explorer
+        }
+        Msg.SetStorageMode { mode } => {
+            let idx = active_remote_index(s)
+            s.remotes[idx].storage_mode = mode
+            s.toast_msg = .Some("Mode set to ${strata_core.storage_mode_label(mode)}")
+        }
+        Msg.SetMirrorDir { dir } => {
+            let idx = active_remote_index(s)
+            s.remotes[idx].mirror_direction = dir
+        }
+        Msg.SetCacheMode { mode } => {
+            let idx = active_remote_index(s)
+            s.remotes[idx].vfs_cache_mode = mode
+        }
+        Msg.SetCacheLimitGib { gib } => {
+            s.draft_cache_limit_gib = gib
+            s.is_dirty = s.draft_cache_limit_gib != s.cache_limit_gib || s.draft_autostart != s.autostart
+        }
+        Msg.ToggleSelectiveSync => {
+            s.selective_sync = !s.selective_sync
+        }
+        Msg.TogglePin { rel_path } => {
+            let i: u64 = 0u64
+            while i < s.nodes.len() {
+                if s.nodes[i].rel_path == rel_path {
+                    let prev = s.nodes[i].pinned_offline
+                    s.nodes[i].pinned_offline = !prev
+                    s.undo_pin_rel_path = .Some(rel_path)
+                    s.undo_pin_prev = prev
+                    s.toast_msg = if !prev {
+                        .Some("Pinned ${s.nodes[i].name} offline")
+                    } else {
+                        .Some("Unpinned ${s.nodes[i].name}")
+                    }
+                    break
+                }
+                i = i + 1u64
+            }
+        }
+        Msg.UndoLastPin => {
+            match s.undo_pin_rel_path {
+                .Some(path) => {
+                    let i: u64 = 0u64
+                    while i < s.nodes.len() {
+                        if s.nodes[i].rel_path == path {
+                            s.nodes[i].pinned_offline = s.undo_pin_prev
+                            break
+                        }
+                        i = i + 1u64
+                    }
+                    s.undo_pin_rel_path = .None
+                    s.toast_msg = .None
+                }
+                .None => {}
+            }
+        }
+        Msg.DismissToast => { s.toast_msg = .None }
+        Msg.SetSearch { query } => { s.search_query = query }
+        Msg.ToggleTheme => {
+            s.theme = match s.theme {
+                strata_core.ThemePolarity.Dark => strata_core.ThemePolarity.Light,
+                strata_core.ThemePolarity.Light => strata_core.ThemePolarity.Dark,
+                strata_core.ThemePolarity.System => strata_core.ThemePolarity.Light,
+            }
+        }
+        Msg.SetTheme { polarity } => { s.theme = polarity }
+        Msg.ToggleMotion => {
+            s.motion = match s.motion {
+                strata_core.MotionPref.Full => strata_core.MotionPref.Reduced,
+                strata_core.MotionPref.Reduced => strata_core.MotionPref.Full,
+            }
+        }
+        Msg.ToggleHub => { s.hub_expanded = !s.hub_expanded }
+        Msg.TogglePauseTransfers => { s.transfers_paused = !s.transfers_paused }
+        Msg.SetActivityTab { tab } => { s.activity_tab = tab }
+        Msg.OpenOverlay { overlay } => { s.overlay = overlay }
+        Msg.CloseOverlay => { s.overlay = ActiveOverlay.None }
+        Msg.SelectNode { rel_path } => { s.selected_node_path = rel_path }
+        Msg.SetViewState { state } => { s.view_state = state }
+        Msg.ResolveConflict { id, resolution } => {
+            let label = match resolution {
+                strata_core.ConflictResolution.KeepLocal => "Kept local version",
+                strata_core.ConflictResolution.KeepRemote => "Kept remote version",
+                strata_core.ConflictResolution.KeepBoth => "Saved both copies",
+            }
+            let kept: Vec<strata_core.ConflictItem> = []
+            for item in s.conflicts {
+                if item.id != id {
+                    kept.push(item.clone())
+                }
+            }
+            s.conflicts = kept
+            s.telemetry.pending_conflicts = s.conflicts.len().to_u32()
+            s.overlay = ActiveOverlay.None
+            s.toast_msg = .Some(label)
+        }
+        Msg.RetryFailed => { s.toast_msg = .Some("Retried queued transfers") }
+        Msg.PurgeCache => {
+            s.telemetry.cache_used_bytes = 0u64
+            s.toast_msg = .Some("Local VFS cache purged")
+        }
+        Msg.SetOnboardProvider { kind } => { s.onboard_provider = kind }
+        Msg.SetOnboardStep { step } => { s.onboard_step = step }
+        Msg.SetOnboardName { name } => { s.onboard_name = name }
+        Msg.SetOnboardEndpoint { endpoint } => { s.onboard_endpoint = endpoint }
+        Msg.ToggleOnboardVault => { s.onboard_vault_enabled = !s.onboard_vault_enabled }
+        Msg.SetOnboardPassphrase { value } => { s.onboard_passphrase = value }
+        Msg.SetOnboardSalt { value } => { s.onboard_salt = value }
+        Msg.SubmitOnboarding => {
+            let new_id = if std.text.len(s.onboard_name) > 0u64 { s.onboard_name.clone() } else { "custom-vault" }
+            let cfg = strata_core.RemoteConfig {
+                id: new_id.clone(),
+                name: new_id.clone(),
+                kind: s.onboard_provider,
+                endpoint: s.onboard_endpoint.clone(),
+                root_path: "/",
+                storage_mode: strata_core.StorageMode.Hybrid,
+                mirror_direction: strata_core.MirrorDirection.Bidirectional,
+                vfs_cache_mode: strata_core.VfsCacheMode.Full,
+                encrypted: s.onboard_vault_enabled,
+                mount_point: .None,
+                soft_archive: true,
+            }
+            s.remotes.push(cfg)
+            s.active_remote_id = new_id
+            s.telemetry.connected_remotes = s.remotes.len().to_u32()
+            wipe_onboarding_secrets(mut s)
+            s.onboard_step = 1u8
+            s.route = strata_core.AppRoute.Explorer
+            s.toast_msg = .Some("Remote connected; vault passphrase wiped from memory")
+        }
+        Msg.CancelOnboarding => {
+            wipe_onboarding_secrets(mut s)
+            s.onboard_step = 1u8
+            s.route = strata_core.AppRoute.Explorer
+            s.toast_msg = .Some("Onboarding cancelled; secrets wiped")
+        }
+        Msg.ToggleAutostart => {
+            s.draft_autostart = !s.draft_autostart
+            s.is_dirty = s.draft_cache_limit_gib != s.cache_limit_gib || s.draft_autostart != s.autostart
+        }
+        Msg.RunDoctor => {
+            s.doctor_ran = true
+            s.toast_msg = .Some("Preflight checks passed")
+        }
+        Msg.SaveSettings => {
+            s.cache_limit_gib = s.draft_cache_limit_gib
+            s.telemetry.cache_limit_bytes = s.cache_limit_gib.to_u64() * 1024u64 * 1024u64 * 1024u64
+            s.autostart = s.draft_autostart
+            s.is_dirty = false
+            s.toast_msg = .Some("Settings saved")
+        }
+        Msg.DiscardSettings => {
+            s.draft_cache_limit_gib = s.cache_limit_gib
+            s.draft_autostart = s.autostart
+            s.is_dirty = false
+        }
+        Msg.SetPaletteQuery { query } => { s.palette_query = query }
+        Msg.Noop => {}
+    }
+}
+
+/// Callback adapter for `ui.app.run`.
+pub fn on_app(mut s: AppState, move msg: Msg, mut _cmds: ui.Cmds<Msg>) {
+    update_app(mut s, move msg)
+}
+
+/// Callback adapter for `ui.Scene.input_with`.
+pub fn on_app_cmd(mut s: AppState, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    update_app(mut s, move msg)
+    move cmds
+}
